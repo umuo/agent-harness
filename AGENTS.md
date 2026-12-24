@@ -37,7 +37,7 @@
    - 测试（`tests/`，每个"坑"至少一个复现测试）
    - 阶段文档（`docs/stages/Sxx-<slug>.md`，按 [_TEMPLATE.md](docs/stages/_TEMPLATE.md) 写）
    - 更新 [docs/PROGRESS.md](docs/PROGRESS.md)
-5. **阶段完成后停下来。** 向用户汇报，等用户确认后才能进入下一阶段。
+5. **阶段完成后自动提交并停下来。** 五项验收检查（`pytest`、`ruff check`、`ruff format --check`、`pyright`、`mkdocs build --strict`）全部通过，且用 `git status` 确认无 `.env` 或敏感文件被暂存后，自动 `git commit` 并推送到 `origin/main`（见 DECISIONS D015）。随后停下来向用户汇报，等用户确认后才能进入下一阶段。
 6. **小步走。** 单个阶段新增的 `src/` 代码建议不超过约 500 行（不含测试和注释）。超了说明阶段切大了，先和用户商量拆分。
 7. **遵守预留要求，按时提醒。** ROADMAP 里标了 `🔗 为多 Agent 预留` 的阶段，实现时必须满足预留要求。每次阶段汇报都要检查 PROGRESS.md 的"待办提醒"表，到了时机必须主动提醒用户。
 

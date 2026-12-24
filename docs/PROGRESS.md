@@ -7,7 +7,7 @@
 | 项 | 值 |
 |---|---|
 | **当前阶段** | `S04` 流式输出 |
-| **状态** | ⬜ 未开始（S03 已完成，等待用户确认后开始） |
+| **状态** | ⏸ 暂停（用户先阅读 S00~S03 源码，准备好后再开始 S04） |
 | **阻塞 / 待用户决定** | 无（技术细节按 D011 由 Agent 决定） |
 
 状态图例：⬜ 未开始　🟡 进行中　✅ 已完成　⏸ 暂停
@@ -75,6 +75,7 @@
 
 > 每次会话结束追加一条，最新的放最上面。格式：`日期｜阶段｜做了什么｜遗留问题`
 
+- 2026-12-24｜—｜推送 S02~S03 至 GitHub；用户确认每阶段验收通过后自动提交并推送（D015，已写入 AGENTS.md）；暂缓开始 S04，用户先学习现有源码｜—
 - 2026-12-24｜S03｜完成工具系统（`tools/base.py`、`tools/registry.py`、`examples/s03_tools.py`、D014）：`@function_tool` 自动生成 Schema、参数校验与异常隔离、预留 `read_only`（D010）与 `subset()`，替换 S02 占位接入 `loop.py`；新增 23 个测试（共 79 个），五项检查全部通过｜S02、S03 尚未提交 git
 - 2026-12-24｜S02｜提交并推送 S00~S01 至 GitHub；完成最小 Agent Loop（`events.py`、`loop.py`、`examples/s02_loop.py`、D013），满足 D009 四条设计与 🔗 多 Agent 并发隔离预留（R03）；新增 17 个测试（共 56 个），五项检查全部通过｜S02 尚未提交 git；`examples/s02_loop.py` 离线模式已验，真模型模式可由用户按需手动运行
 - 2026-12-24｜S01｜补充 `.env.sample` / `.env` 配置；使用 DeepSeek（`deepseek-flash`）真实运行 `examples/s01_chat.py` 验证通过，实测发现只调用工具时 `content` 返回空字符串 `""` 而非 `null`，补写复现测试 `test_pitfall_content_empty_string_instead_of_null` 并更新注释与 S01 笔记；39 个测试及五项检查全部通过｜无，等待用户确认后开始 S02

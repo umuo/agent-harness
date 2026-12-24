@@ -154,3 +154,11 @@
 - **理由**：Schema 和参数校验永不漂移；错误精炼省 token 且不吞取消信号；`Agent` 直接通过 `ToolRegistry` 读取 `specs`、`read_only` 和 `subset()`，为 S13、S18、S19、S28 扫清障碍。
 - **放弃的方案**：手写 JSON Schema + 手写校验函数（容易漂移）；在 `Agent` 上保留 `ToolSpec` 和 `ToolExecutor` 两套字段（容易不同步且拿不到 `read_only`）。
 - **重新考虑的条件**：S25 接入 MCP 外部工具时，外部工具本身已有原始 JSON Schema 而非 Python 函数，届时让 `Tool` 支持从原始 JSON Schema 构造或增加专门的外部工具适配即可。
+
+## D015：阶段验收通过后自动提交并推送
+
+- **日期**：2026-12-24　｜　**状态**：✅ 用户已确认
+- **背景**：每个阶段完成后，用户希望省去手动提醒提交和推送的步骤。
+- **决定**：每完成一个阶段，在五项验收检查（`pytest`、`ruff check`、`ruff format --check`、`pyright`、`mkdocs build --strict`）全部通过，并用 `git status` 核对无 `.env` 或密钥文件混入后，自动执行 `git commit` 并推送到 `origin/main`，再停下来向用户汇报。
+- **理由**：每个阶段对应一条清晰的 git 历史节点，方便随时回看对比各阶段的演进。
+- **重新考虑的条件**：后续改为分支 PR 流程或用户希望暂停自动推送时。
