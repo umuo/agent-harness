@@ -70,4 +70,6 @@ nav:
   - 阶段笔记:
       - S00 工程脚手架: stages/S00-scaffold.md
       - S01 消息模型与 Provider: stages/S01-messages-provider.md
+      - S02 最小 Agent Loop: stages/S02-minimal-loop.md
+      - S03 工具系统: stages/S03-tools.md
       - 阶段文档模板: stages/_TEMPLATE.md

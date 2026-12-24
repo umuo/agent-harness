@@ -6,8 +6,8 @@
 
 | 项 | 值 |
 |---|---|
-| **当前阶段** | `S02` 最小 Agent Loop |
-| **状态** | ⬜ 未开始（S01 已完成，等待用户确认后开始） |
+| **当前阶段** | `S04` 流式输出 |
+| **状态** | ⬜ 未开始（S03 已完成，等待用户确认后开始） |
 | **阻塞 / 待用户决定** | 无（技术细节按 D011 由 Agent 决定） |
 
 状态图例：⬜ 未开始　🟡 进行中　✅ 已完成　⏸ 暂停
@@ -31,8 +31,8 @@
 | S00 | 工程脚手架 + 脚本化假模型 | ★ | ✅ | [S00](stages/S00-scaffold.md) |
 | **Phase 1** | **最小闭环（M1）** | | | |
 | S01 | 统一消息模型 + 第一个 Provider | ★ | ✅ | [S01](stages/S01-messages-provider.md) |
-| S02 | 最小 Agent Loop | ★ | ⬜ | — |
-| S03 | 工具系统 | ★★ | ⬜ | — |
+| S02 | 最小 Agent Loop | ★ | ✅ | [S02](stages/S02-minimal-loop.md) |
+| S03 | 工具系统 | ★★ | ✅ | [S03](stages/S03-tools.md) |
 | S04 | 流式输出 | ★★ | ⬜ | — |
 | **Phase 2** | **健壮性（M2）** | | | |
 | S05 | API 错误分类与重试 | ★★ | ⬜ | — |
@@ -75,6 +75,8 @@
 
 > 每次会话结束追加一条，最新的放最上面。格式：`日期｜阶段｜做了什么｜遗留问题`
 
+- 2026-12-24｜S03｜完成工具系统（`tools/base.py`、`tools/registry.py`、`examples/s03_tools.py`、D014）：`@function_tool` 自动生成 Schema、参数校验与异常隔离、预留 `read_only`（D010）与 `subset()`，替换 S02 占位接入 `loop.py`；新增 23 个测试（共 79 个），五项检查全部通过｜S02、S03 尚未提交 git
+- 2026-12-24｜S02｜提交并推送 S00~S01 至 GitHub；完成最小 Agent Loop（`events.py`、`loop.py`、`examples/s02_loop.py`、D013），满足 D009 四条设计与 🔗 多 Agent 并发隔离预留（R03）；新增 17 个测试（共 56 个），五项检查全部通过｜S02 尚未提交 git；`examples/s02_loop.py` 离线模式已验，真模型模式可由用户按需手动运行
 - 2026-12-24｜S01｜补充 `.env.sample` / `.env` 配置；使用 DeepSeek（`deepseek-flash`）真实运行 `examples/s01_chat.py` 验证通过，实测发现只调用工具时 `content` 返回空字符串 `""` 而非 `null`，补写复现测试 `test_pitfall_content_empty_string_instead_of_null` 并更新注释与 S01 笔记；39 个测试及五项检查全部通过｜无，等待用户确认后开始 S02
 - 2026-12-24｜S01｜完成消息模型（D012）、Provider 接口、OpenAI 兼容适配器、真实模型演示脚本；引入 httpx、pydantic（白名单内）；新增 Q006（LangChain 为什么用 Middleware）；38 个测试全部通过｜演示脚本尚未用真实模型跑过，需用户手动运行
 - 2026-12-24｜—｜用户质疑中间件的必要性 → 决定不预先搭建（D008）；采纳 Loop 四条设计（D009）和工具只读标记（D010）；确立"技术细节由 Agent 决定"规则（D011，AGENTS.md 第 7 节）；编写 ARCHITECTURE.md｜—

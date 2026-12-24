@@ -130,3 +130,27 @@
 - **理由**：类型精确、能被 pyright 检查；满足不变量 I3（不可修改）和 I4（厂商中立）；S22 持久化可以直接序列化和还原；S10 接 Anthropic 时不需要改数据模型。
 - **放弃的方案**：以 OpenAI 格式作为内部格式（LiteLLM 的做法）；单个 Message 类加一堆可选字段。
 - **重新考虑的条件**：需要支持图片等多模态内容时，`content` 要从 `str` 扩展为内容块列表。
+
+## D013：S02 最小 Agent Loop 的停止条件与边界语义
+
+- **日期**：2026-12-24　｜　**状态**：✅ Agent 推荐，用户未反对（S02）
+- **决定**：
+  1. `max_turns` 按**单次 `run`** 计算并在"下一轮调用模型之前"检查，确保最后一轮发出的 `ToolCall` 都执行完毕并写入 `ToolResult`（守住不变量 I2），同时 `final_message` 设为 `None`。
+  2. `finish_reason=length` 且无 `tool_calls` 时，停止并返回 `StopReason.TRUNCATED`，不自动伪造 `UserMessage("请继续")` 续写；若带有 `tool_calls`（如参数 JSON 被截断），照常交给 `execute_tool` 以守住 I2（S03 可把解析错误回传给模型）。
+  3. 模型返回空内容（`None`、空串、纯空白）且无 `tool_calls` 时，返回 `StopReason.EMPTY_RESPONSE`（若同时 `finish_reason=length` 则优先报 `TRUNCATED`），且**不把空 `AssistantMessage` 追加进历史**（防止 OpenAI / Anthropic 下一轮请求报 400），但照常累加 `usage`。
+  4. S02 暂用简单的异步回调 `ToolExecutor` 作为工具执行占位，完整工具系统留到 S03。
+- **理由**：守住不变量 I2、I5、I6；不悄悄污染对话历史或额外花钱；把"截断/空回复/超轮数"全部做成显式的 `StopReason`，便于上层和多 Agent 验收（R06）准确判断结果。
+- **放弃的方案**：超轮数时抛出异常（OpenAI Agents SDK 的 `MaxTurnsExceeded`）；`finish_reason=length` 时静默自动续写。
+- **重新考虑的条件**：未来需要为特定场景提供"自动续写被截断输出"开关时，可作为显式配置项加在 Loop 外层。
+
+## D014：S03 工具系统的 Schema 生成、校验与集成方式
+
+- **日期**：2026-12-24　｜　**状态**：✅ Agent 推荐，用户未反对（S03）
+- **决定**：
+  1. 用 `@function_tool` 读取 Python 函数签名与类型注解，通过 `pydantic.create_model` 动态构造参数校验模型（配置 `extra="forbid"`），使 JSON Schema 生成和运行时参数校验共享同一份定义。
+  2. `Tool.read_only` 默认为 `False`（安全优先，D010）；注册期拒绝缺类型注解、`*args`/`**kwargs`、缺描述及重名工具。
+  3. `ToolRegistry.execute` 只捕获 `Exception`（绝不捕获 `BaseException` / `CancelledError`），将所有工具层错误转为简洁且绑定 `call.id` 的 `ToolResult(is_error=True)`。
+  4. 移除 S02 占位的 `ToolExecutor` 回调，`Agent.tools` 直接持有 `ToolRegistry`（并在 `Agent.__post_init__` 中 `copy()` 快照以守住不可变性 I6）。
+- **理由**：Schema 和参数校验永不漂移；错误精炼省 token 且不吞取消信号；`Agent` 直接通过 `ToolRegistry` 读取 `specs`、`read_only` 和 `subset()`，为 S13、S18、S19、S28 扫清障碍。
+- **放弃的方案**：手写 JSON Schema + 手写校验函数（容易漂移）；在 `Agent` 上保留 `ToolSpec` 和 `ToolExecutor` 两套字段（容易不同步且拿不到 `read_only`）。
+- **重新考虑的条件**：S25 接入 MCP 外部工具时，外部工具本身已有原始 JSON Schema 而非 Python 函数，届时让 `Tool` 支持从原始 JSON Schema 构造或增加专门的外部工具适配即可。

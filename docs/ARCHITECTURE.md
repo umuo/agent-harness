@@ -126,9 +126,11 @@ src/harness/
 ├── providers/
 │   ├── base.py           # S01 ✅ Provider 接口和异常
 │   └── openai_compat.py  # S01 ✅ OpenAI 兼容适配器；S10 新增 anthropic.py
-├── tools/                # S03 工具系统，S15~S17 内置工具
-├── events.py             # S02 事件和停止原因
-├── loop.py               # S02 Agent、RunState、run_stream()
+├── tools/
+│   ├── base.py           # S03 ✅ Tool 定义与 @function_tool（自动 Schema 生成）
+│   └── registry.py       # S03 ✅ ToolRegistry（注册、校验、安全分发）；S15~S17 新增内置工具
+├── events.py             # S02 ✅ 事件和停止原因
+├── loop.py               # S02 ✅ Agent、RunState、run_stream()、run()
 └── context/              # S11~S14 上下文管理
 ```
 
@@ -180,8 +182,10 @@ stateDiagram-v2
 
 | StopReason | 含义 | 引入阶段 |
 |---|---|---|
-| `COMPLETED` | 模型不再调用工具，自然结束 | S02 |
-| `MAX_TURNS` | 达到最大轮数 | S02 |
+| `COMPLETED` | 模型不再调用工具，自然结束 | S02 ✅ |
+| `MAX_TURNS` | 达到最大轮数 | S02 ✅ |
+| `TRUNCATED` | 模型回复因输出长度上限被截断（`finish_reason=length`）且无工具调用 | S02 ✅ |
+| `EMPTY_RESPONSE` | 模型既未返回有效文字，也未发起工具调用 | S02 ✅ |
 | `ERROR` | 无法恢复的错误 | S05 |
 | `CANCELLED` | 用户中断 | S07 |
 | `LOOP_DETECTED` | 检测到原地打转 | S08 |
