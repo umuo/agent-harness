@@ -1,0 +1,30 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+dist/
+build/
+
+# 工具缓存
+.pytest_cache/
+.ruff_cache/
+
+# mkdocs 构建产物
+site/
+
+# 密钥：API Key 只能放环境变量或 .env，严禁提交
+.env
+.env.*
+# 坑：上面的 .env.* 也会匹配到模板文件，必须单独放行
+!.env.sample
+
+# 个人草稿区：可在这里用官方 SDK 做对照实验（见 DECISIONS D003）
+scratch/
+
+# IDE
+.idea/
+.vscode/
+
+# macOS
+.DS_Store

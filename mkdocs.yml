@@ -1,0 +1,73 @@
+# 文档站点配置。本地预览：uv run mkdocs serve　构建：uv run mkdocs build --strict
+# 所属阶段：S00 工程脚手架（见 DECISIONS D007）
+
+site_name: Agent Harness 学习笔记
+site_description: 从 0 到 1 手写 AI Agent Harness，逐个复现、解决、讲清业界框架踩过的坑
+docs_dir: docs
+
+theme:
+  name: material
+  language: zh
+  features:
+    - navigation.sections   # 侧边栏按分组展示
+    - navigation.top        # 回到顶部按钮
+    - navigation.footer     # 页脚的上一页 / 下一页
+    - search.highlight
+    - content.code.copy     # 代码块的复制按钮
+  palette:
+    - scheme: default
+      toggle:
+        icon: material/brightness-7
+        name: 切换到暗色模式
+    - scheme: slate
+      toggle:
+        icon: material/brightness-4
+        name: 切换到亮色模式
+
+# 为什么：AGENTS.md 放在仓库根目录（各家 Agent 工具约定从根目录读取），不在 docs/ 里。
+#         这个 hook 在构建时把它的内容嵌进 docs/agents.md 页面，并修正里面的相对链接。
+hooks:
+  - tools/mkdocs_hooks.py
+
+# 让 `mkdocs serve` 在根目录的 AGENTS.md 变化时也自动刷新页面。
+watch:
+  - AGENTS.md
+
+markdown_extensions:
+  - tables
+  - admonition
+  - attr_list
+  - md_in_html
+  - toc:
+      permalink: true
+  - pymdownx.details
+  - pymdownx.highlight
+  - pymdownx.inlinehilite
+  # 为什么：路线和阶段文档里大量使用 mermaid 图，需要这个配置才能渲染出来。
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+          format: !!python/name:pymdownx.superfences.fence_code_format
+
+# 坑：新增阶段文档后必须在这里登记，否则侧边栏看不到，`--strict` 构建也会报"页面不在导航里"。
+nav:
+  - 首页: index.md
+  - Agent 守则: agents.md
+  - 路线图: ROADMAP.md
+  - 架构总览: ARCHITECTURE.md
+  - 进度看板: PROGRESS.md
+  - 需求池: BACKLOG.md
+  - 技术决策: DECISIONS.md
+  - 问答笔记:
+      - qa/index.md
+      - Q001 用什么语言: qa/Q001-language-choice.md
+      - Q002 第一步做什么: qa/Q002-first-step.md
+      - Q003 Middleware 要不要: qa/Q003-middleware.md
+      - Q004 内置哪些工具: qa/Q004-builtin-tools.md
+      - Q005 Agent Loop 怎么设计: qa/Q005-agent-loop-design.md
+      - Q006 LangChain 为什么用 Middleware: qa/Q006-why-langchain-middleware.md
+  - 阶段笔记:
+      - S00 工程脚手架: stages/S00-scaffold.md
+      - S01 消息模型与 Provider: stages/S01-messages-provider.md
+      - 阶段文档模板: stages/_TEMPLATE.md
