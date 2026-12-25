@@ -75,6 +75,7 @@
 
 > 每次会话结束追加一条，最新的放最上面。格式：`日期｜阶段｜做了什么｜遗留问题`
 
+- 2026-12-25｜—｜新增问答 Q007（Agent 干活时用户又发消息怎么处理：拒绝 / 排队 / 插话 / 打断 / 回滚）；需求池新增 R11 运行中插话｜待用户确认是否把 R11 并进 S07
 - 2026-12-25｜S04｜完成流式输出（`providers/sse.py`、`providers/streaming.py`、`openai_compat.stream()`、`testing/scripted_model.py`、Loop 增量事件、D016），达成里程碑 M1（`examples/s04_chat.py`）；用 DeepSeek 实测流式并录成回放测试；新增 38 个测试（共 117 个），五项检查全部通过，已自动提交推送｜—
 - 2026-12-24｜—｜推送 S02~S03 至 GitHub；用户确认每阶段验收通过后自动提交并推送（D015，已写入 AGENTS.md）；暂缓开始 S04，用户先学习现有源码｜—
 - 2026-12-24｜S03｜完成工具系统（`tools/base.py`、`tools/registry.py`、`examples/s03_tools.py`、D014）：`@function_tool` 自动生成 Schema、参数校验与异常隔离、预留 `read_only`（D010）与 `subset()`，替换 S02 占位接入 `loop.py`；新增 23 个测试（共 79 个），五项检查全部通过｜S02、S03 尚未提交 git

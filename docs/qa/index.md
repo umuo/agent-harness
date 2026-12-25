@@ -11,3 +11,4 @@
 | [Q004](Q004-builtin-tools.md) | Harness 要内置哪些工具？ | 2026-12-24 | S03、S15~S18、S27、S28 |
 | [Q005](Q005-agent-loop-design.md) | Agent Loop 怎么设计？ | 2026-12-24 | S02、S04、S05~S08 |
 | [Q006](Q006-why-langchain-middleware.md) | LangChain 为什么要引入 Middleware？它解决了什么问题？ | 2026-12-24 | S08 复盘 |
+| [Q007](Q007-mid-run-user-input.md) | Agent 正在干活时用户又发了消息，框架是怎么处理的？ | 2026-12-25 | S07、R04、R11 |
