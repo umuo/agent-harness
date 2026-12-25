@@ -69,6 +69,11 @@ nav:
       - Q006 LangChain 为什么用 Middleware: qa/Q006-why-langchain-middleware.md
       - Q007 干活时用户又发消息怎么办: qa/Q007-mid-run-user-input.md
       - Q008 事件驱动架构有哪些可借鉴: qa/Q008-event-driven-architecture.md
+  - 技术文章:
+      - articles/index.md
+      - 01 面向人类注意力的 Harness 工程: articles/01-human-attention-harness.md
+      - 02 上下文经济学（缓存、压缩与账本）: articles/02-context-caching-and-compaction.md
+      - 03 工具输出治理与程序化工具调用（PTC）: articles/03-ptc-and-tool-output-governance.md
   - 阶段笔记:
       - S00 工程脚手架: stages/S00-scaffold.md
       - S01 消息模型与 Provider: stages/S01-messages-provider.md

@@ -14,6 +14,7 @@
 | 将来还想加的能力（例如多 Agent 编排） | [需求池](BACKLOG.md) |
 | 为什么选 Python、为什么不用官方 SDK…… | [技术决策](DECISIONS.md) |
 | AI Agent 在本仓库干活要守的规矩 | [Agent 守则](agents.md) |
+| 前沿 Harness 架构与工程专题深读 | [技术文章](articles/index.md) |
 | 每个阶段的坑和解法 | 左侧"阶段笔记" |
 
 ## 本地预览这个站点
