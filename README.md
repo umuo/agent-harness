@@ -33,7 +33,9 @@ uv run mkdocs serve            # 本地预览文档站点：http://127.0.0.1:800
 
 ```bash
 cp .env.sample .env                                   # 然后在 .env 里填写 API Key
-uv run --env-file .env python examples/s01_chat.py
+uv run --env-file .env python examples/s04_chat.py    # 里程碑 M1：命令行流式对话，模型可调用工具
 ```
+
+每个 `examples/` 脚本都支持 `--offline` 参数，用假模型离线运行，不花钱。
 
 `.env` 不会被提交到仓库；`.env.sample` 是只含占位符的模板。

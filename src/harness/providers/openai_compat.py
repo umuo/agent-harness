@@ -1,7 +1,7 @@
 """
-OpenAI 兼容的 Chat Completions 适配器（非流式）。
+OpenAI 兼容的 Chat Completions 适配器（非流式 complete() + 流式 stream()）。
 
-所属阶段：S01 统一消息模型 + 第一个 Provider
+所属阶段：S01 统一消息模型 + 第一个 Provider（S04 增加流式输出）
 解决的坑：
   - 工具调用的 arguments 在协议里是 JSON **字符串**，不是 JSON 对象。
   - 只调用工具时，assistant 消息的 content 可能是 null（OpenAI）或空字符串 ""（DeepSeek 实测）。
@@ -11,17 +11,26 @@ OpenAI 兼容的 Chat Completions 适配器（非流式）。
   - 请求里带 "tools": [] 空数组会被 OpenAI 以 400 拒绝，没有工具时要整个省略这个字段。
   - httpx 默认超时只有 5 秒，模型稍微想久一点就会 ReadTimeout。
   - 把带 api_key 的对象打印到日志里，导致密钥泄露。
+  - （S04）usage 只在最后一个块里，而且那个块的 choices 是空数组，直接取 choices[0] 会 IndexError。
+  - （S04）字节块可能把一个中文字符（3 个字节）拦腰切开，每块单独 decode 会报错或乱码。
+  - （S04）流式响应出错时，body 还没读，直接访问 response.text 会抛 httpx.ResponseNotRead。
+  - （S04）流在中途断开：没收到 [DONE] 也没收到 finish_reason，不能把半截回复当成完整的。
+  - （S04）HTTP 200 的流里夹带一个 {"error": ...} 块。
+  - （S04）厂商或代理忽略 stream=true，直接返回完整 JSON。
 设计要点：
   - 格式转换写成纯函数（to_openai_messages / to_openai_tools / parse_openai_response），
     不碰网络，单元测试最好写。
   - 只关闭自己创建的 httpx 客户端，外部传入的客户端由外部负责关闭。
+  - 流式分三层：增量 UTF-8 解码 → SSEParser（协议，厂商中立）→ apply_openai_chunk
+    （OpenAI 格式翻译）→ ResponseAccumulator（拼装，厂商中立）。只有第三层是 OpenAI 专用的。
 业界参考：
   - OpenAI 官方 Chat Completions API 文档（请求与响应格式）。
   - Vercel AI SDK 的 openai-compatible provider：同样把格式转换和网络请求分开。
 """
 
+import codecs
 import json
-from collections.abc import Sequence
+from collections.abc import AsyncGenerator, Sequence
 from types import TracebackType
 from typing import Any, Self, assert_never
 
@@ -33,6 +42,8 @@ from harness.messages import (
     Message,
     ModelRequest,
     ModelResponse,
+    StreamCompleted,
+    StreamEvent,
     SystemMessage,
     ToolCall,
     ToolResult,
@@ -40,7 +51,9 @@ from harness.messages import (
     Usage,
     UserMessage,
 )
-from harness.providers.base import ProviderHTTPError, ProviderResponseError
+from harness.providers.base import ProviderHTTPError, ProviderResponseError, ProviderStreamError
+from harness.providers.sse import SSEEvent, SSEParser
+from harness.providers.streaming import ResponseAccumulator, events_from_response
 
 # 协议里的 JSON 对象。取舍：线上格式用 dict 表示，不再为它单独建 pydantic 模型，
 # 因为它只在本模块内部短暂存在，用完就转换成内部模型。
@@ -125,12 +138,24 @@ def to_openai_tools(tools: Sequence[ToolSpec]) -> list[JsonObject]:
     ]
 
 
-def build_request_body(request: ModelRequest, model: str) -> JsonObject:
+def build_request_body(
+    request: ModelRequest,
+    model: str,
+    *,
+    stream: bool = False,
+    include_usage: bool = True,
+) -> JsonObject:
     """组装完整的请求体。"""
     body: JsonObject = {"model": model, "messages": to_openai_messages(request.messages)}
     # 坑：没有工具时必须省略 tools 字段，发送空数组会被 OpenAI 以 400 拒绝。
     if request.tools:
         body["tools"] = to_openai_tools(request.tools)
+    if stream:
+        body["stream"] = True
+        if include_usage:
+            # 坑：流式模式默认不返回 usage，必须显式开启。开启后会在 [DONE] 之前多发一个
+            #     choices 为空数组、只带 usage 的块。个别兼容实现不认这个字段，所以做成可关闭。
+            body["stream_options"] = {"include_usage": True}
     return body
 
 
@@ -205,6 +230,77 @@ def _preview(value: Any) -> str:
     return text if len(text) <= 300 else text[:300] + "…"
 
 
+# ---------------------------------------------------------------- 流式块 → 内部增量（S04）
+
+
+def apply_openai_chunk(accumulator: ResponseAccumulator, chunk: Any) -> list[StreamEvent]:
+    """把一个流式块（chat.completion.chunk）的内容累加进拼装器，返回本块产生的增量事件。"""
+    if not isinstance(chunk, dict):
+        raise ProviderResponseError(f"流式块不是 JSON 对象：{_preview(chunk)}")
+    if chunk.get("error") is not None:
+        # 坑：HTTP 状态码是 200，但流到一半厂商发来一个错误块（例如触发限流或内容审核）。
+        raise ProviderResponseError(f"流式响应中返回了错误：{_preview(chunk['error'])}")
+
+    model = chunk.get("model")
+    if isinstance(model, str) and model:
+        accumulator.set_model(model)
+    usage = _parse_usage(chunk.get("usage"))
+    if usage is not None:
+        accumulator.set_usage(usage)
+
+    events: list[StreamEvent] = []
+    # 坑：开启 include_usage 后，最后一个块是 {"choices": [], "usage": {...}}。
+    #     直接写 chunk["choices"][0] 会在这里 IndexError，所以遍历而不是取下标。
+    for choice in chunk.get("choices") or []:
+        # 取舍：只支持 n=1（一次只要一个回复），忽略其他序号的 choice。
+        if choice.get("index", 0) != 0:
+            continue
+        delta = choice.get("delta") or {}
+
+        content = delta.get("content")
+        if isinstance(content, str):
+            text_event = accumulator.add_text(content)
+            if text_event is not None:
+                events.append(text_event)
+        # TODO(S10)：DeepSeek 等推理模型会在 delta.reasoning_content 里流式输出思考过程，暂时忽略。
+
+        for raw_call in delta.get("tool_calls") or []:
+            function = raw_call.get("function") or {}
+            call_id = raw_call.get("id")
+            raw_index = raw_call.get("index")
+            index = accumulator.resolve_index(
+                raw_index if isinstance(raw_index, int) else None,
+                call_id if isinstance(call_id, str) else None,
+            )
+            arguments = function.get("arguments") or ""
+            if not isinstance(arguments, str):
+                arguments = json.dumps(arguments, ensure_ascii=False)
+            events.append(
+                accumulator.add_tool_call_fragment(
+                    index,
+                    call_id=call_id if isinstance(call_id, str) else None,
+                    name=function.get("name") if isinstance(function.get("name"), str) else None,
+                    arguments=arguments,
+                )
+            )
+
+        raw_finish_reason = choice.get("finish_reason")
+        if raw_finish_reason is not None:
+            accumulator.set_finish_reason(
+                _FINISH_REASON_MAP.get(raw_finish_reason, FinishReason.UNKNOWN), raw_finish_reason
+            )
+    return events
+
+
+def _apply_sse_event(accumulator: ResponseAccumulator, event: SSEEvent) -> list[StreamEvent]:
+    try:
+        chunk = json.loads(event.data)
+    except json.JSONDecodeError as error:
+        # 坑：连接在一个事件中途断开时，最后一个 data 是半截 JSON。
+        raise ProviderStreamError(f"流式数据不是合法 JSON：{event.data[:300]}") from error
+    return apply_openai_chunk(accumulator, chunk)
+
+
 # ---------------------------------------------------------------- 网络请求
 
 
@@ -230,12 +326,14 @@ class OpenAICompatProvider:
         model: str,
         client: httpx.AsyncClient | None = None,
         timeout_seconds: float = _DEFAULT_TIMEOUT_SECONDS,
+        stream_include_usage: bool = True,
     ) -> None:
         # 坑：用户填的 base_url 可能带末尾斜杠（"https://api.deepseek.com/v1/"），
         #     直接拼接会得到 "//chat/completions"，部分服务会因此返回 404。
         self._endpoint = base_url.rstrip("/") + "/chat/completions"
         self._api_key = api_key
         self.model = model
+        self._stream_include_usage = stream_include_usage
 
         # 为什么：AsyncClient 内部维护连接池，应当复用，而不是每次请求都新建一个。
         #         外部传入 client（例如测试用的 MockTransport）时，由外部负责关闭；
@@ -267,6 +365,85 @@ class OpenAICompatProvider:
             # 坑：网关或代理出错时，可能返回 200 状态码加一个 HTML 页面。
             raise ProviderResponseError(f"响应不是合法 JSON：{response.text[:300]}") from error
         return parse_openai_response(data)
+
+    async def stream(self, request: ModelRequest) -> AsyncGenerator[StreamEvent, None]:
+        """流式请求：边收边产出增量事件，最后产出 StreamCompleted。
+
+        这是一个异步生成器（async def + yield）。Java 类比：近似返回一个 Flux，
+        调用方每取一个元素，这里才往下执行到下一个 yield。
+        """
+        body = build_request_body(
+            request, self.model, stream=True, include_usage=self._stream_include_usage
+        )
+        # 为什么用 client.stream() 而不是 client.post()：post() 会等整个响应体下载完才返回，
+        #         就不是"流式"了。stream() 拿到响应头就返回，响应体由我们一块一块读。
+        # 并发：`async with` 保证无论正常结束、抛异常，还是生成器被调用方提前 aclose()，
+        #       都会关闭这条 HTTP 连接。
+        #       但前提是调用方真的调用了 aclose()（见 loop.py 的 aclosing）。
+        async with self._client.stream(
+            "POST",
+            self._endpoint,
+            json=body,
+            headers={"Authorization": f"Bearer {self._api_key}"},
+        ) as response:
+            if response.is_error:
+                # 坑：流式响应的 body 还没读，直接访问 response.text 会抛 httpx.ResponseNotRead。
+                #     必须先 aread() 把错误详情读出来。
+                await response.aread()
+                raise ProviderHTTPError(response.status_code, response.text)
+
+            if response.headers.get("content-type", "").startswith("application/json"):
+                # 坑：部分厂商或代理忽略 stream=true，直接返回完整 JSON。
+                #     降级为按非流式解析，再拆成流式事件，调用方无感知。
+                await response.aread()
+                try:
+                    data = response.json()
+                except ValueError as error:
+                    raise ProviderResponseError(
+                        f"响应不是合法 JSON：{response.text[:300]}"
+                    ) from error
+                for event in events_from_response(parse_openai_response(data)):
+                    yield event
+                return
+
+            accumulator = ResponseAccumulator()
+            parser = SSEParser()
+            # 坑：一个中文字符在 UTF-8 里占 3 个字节，网络块可能正好从中间切开。
+            #     每块单独 bytes.decode() 会抛 UnicodeDecodeError。增量解码器会把不完整的尾巴
+            #     存起来，等下一块到了再拼。SSE 标准规定必须是 UTF-8，所以不看响应头里的 charset。
+            decoder = codecs.getincrementaldecoder("utf-8")()
+            done = False
+
+            # TODO(S05)：读流过程中的网络异常（连接被重置等）目前直接抛出 httpx 异常。
+            async for raw in response.aiter_bytes():
+                for sse in parser.feed(decoder.decode(raw)):
+                    if sse.data == "[DONE]":
+                        done = True
+                        break
+                    for event in _apply_sse_event(accumulator, sse):
+                        yield event
+                if done:
+                    break
+
+            if not done:
+                # 流结束了但没收到 [DONE]：处理缓冲区里剩下的数据。
+                for sse in parser.feed(decoder.decode(b"", final=True)) + parser.flush():
+                    if sse.data == "[DONE]":
+                        done = True
+                        break
+                    for event in _apply_sse_event(accumulator, sse):
+                        yield event
+
+            if not done and not accumulator.has_finish_reason:
+                # 坑：没有结束标记也没有结束原因，说明连接在中途断了。
+                #     已经收到的只是半截回复，绝不能当成完整响应交给上层。
+                raise ProviderStreamError(
+                    "流式响应在中途断开：没有收到 [DONE]，也没有收到 finish_reason。"
+                )
+
+            # 取舍：收到了 finish_reason 但没收到 [DONE]（例如连接在最后的 usage 块之前断开），
+            #       回复内容已经完整，只是可能缺少 usage，按正常结束处理。
+            yield StreamCompleted(response=accumulator.build())
 
     async def aclose(self) -> None:
         """关闭底层 HTTP 客户端（只关闭自己创建的）。"""

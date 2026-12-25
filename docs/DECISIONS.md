@@ -162,3 +162,17 @@
 - **决定**：每完成一个阶段，在五项验收检查（`pytest`、`ruff check`、`ruff format --check`、`pyright`、`mkdocs build --strict`）全部通过，并用 `git status` 核对无 `.env` 或密钥文件混入后，自动执行 `git commit` 并推送到 `origin/main`，再停下来向用户汇报。
 - **理由**：每个阶段对应一条清晰的 git 历史节点，方便随时回看对比各阶段的演进。
 - **重新考虑的条件**：后续改为分支 PR 流程或用户希望暂停自动推送时。
+
+## D016：S04 流式输出的分层与 Loop 集成方式
+
+- **日期**：2026-12-25　｜　**状态**：✅ Agent 推荐，用户未反对（S04）
+- **决定**：
+  1. 流式数据走四层流水线：增量 UTF-8 解码 → `SSEParser`（手写，厂商中立）→ `apply_openai_chunk`（OpenAI 专用）→ `ResponseAccumulator`（厂商中立）。
+  2. `Provider` 接口增加 `stream()`，签名为 `def stream(...) -> AsyncGenerator[StreamEvent, None]`，最后一个事件必须是 `StreamCompleted`；流式增量类型（`StreamTextDelta`、`StreamToolCallDelta`、`StreamCompleted`）放在数据层 `messages.py`。
+  3. `call_model()` 改为异步生成器，非流式模式也只产出一个 `StreamCompleted`；`Agent.stream` 默认 `True`；Loop 新增 `TextDelta`、`ToolCallDelta` 事件。
+  4. 只有拿到 `StreamCompleted` 才更新消息历史、轮数和用量；流中途断开时抛 `ProviderStreamError`（或底层异常），状态保持原样。
+  5. 三层嵌套的异步生成器每层都用 `contextlib.aclosing()` 包住下一层。
+  6. 新增 `ScriptedModel` 作为完整实现 Provider 接口的测试替身；泛型 `ScriptedProvider` 保留给通用场景。
+- **理由**：SSE 解析和拼装器与厂商无关，S10 可直接复用；`run_stream` 只需处理一种形状；守住 I2、I3；避免提前退出时连接泄漏。
+- **放弃的方案**：用 `httpx.aiter_lines()` 或 httpx-sse（看不到协议细节）；在 Loop 里分别写流式和非流式两套分支；流中途断开时把已收到的部分当作完整回复。
+- **重新考虑的条件**：S05 引入重试时，需要决定流式中途失败能否重试以及如何避免重复内容。

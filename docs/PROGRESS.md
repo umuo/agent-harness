@@ -6,8 +6,8 @@
 
 | 项 | 值 |
 |---|---|
-| **当前阶段** | `S04` 流式输出 |
-| **状态** | ⏸ 暂停（用户先阅读 S00~S03 源码，准备好后再开始 S04） |
+| **当前阶段** | `S05` API 错误分类与重试 |
+| **状态** | ⬜ 未开始（S04 已完成，Phase 1 里程碑 M1 已达成，等待用户确认后开始） |
 | **阻塞 / 待用户决定** | 无（技术细节按 D011 由 Agent 决定） |
 
 状态图例：⬜ 未开始　🟡 进行中　✅ 已完成　⏸ 暂停
@@ -29,11 +29,11 @@
 |---|---|---|---|---|
 | **Phase 0** | **工程地基** | | | |
 | S00 | 工程脚手架 + 脚本化假模型 | ★ | ✅ | [S00](stages/S00-scaffold.md) |
-| **Phase 1** | **最小闭环（M1）** | | | |
+| **Phase 1** | **最小闭环（M1 ✅ 已达成）** | | | |
 | S01 | 统一消息模型 + 第一个 Provider | ★ | ✅ | [S01](stages/S01-messages-provider.md) |
 | S02 | 最小 Agent Loop | ★ | ✅ | [S02](stages/S02-minimal-loop.md) |
 | S03 | 工具系统 | ★★ | ✅ | [S03](stages/S03-tools.md) |
-| S04 | 流式输出 | ★★ | ⬜ | — |
+| S04 | 流式输出 | ★★ | ✅ | [S04](stages/S04-streaming.md) |
 | **Phase 2** | **健壮性（M2）** | | | |
 | S05 | API 错误分类与重试 | ★★ | ⬜ | — |
 | S06 | 工具输出治理 | ★★ | ⬜ | — |
@@ -75,6 +75,7 @@
 
 > 每次会话结束追加一条，最新的放最上面。格式：`日期｜阶段｜做了什么｜遗留问题`
 
+- 2026-12-25｜S04｜完成流式输出（`providers/sse.py`、`providers/streaming.py`、`openai_compat.stream()`、`testing/scripted_model.py`、Loop 增量事件、D016），达成里程碑 M1（`examples/s04_chat.py`）；用 DeepSeek 实测流式并录成回放测试；新增 38 个测试（共 117 个），五项检查全部通过，已自动提交推送｜—
 - 2026-12-24｜—｜推送 S02~S03 至 GitHub；用户确认每阶段验收通过后自动提交并推送（D015，已写入 AGENTS.md）；暂缓开始 S04，用户先学习现有源码｜—
 - 2026-12-24｜S03｜完成工具系统（`tools/base.py`、`tools/registry.py`、`examples/s03_tools.py`、D014）：`@function_tool` 自动生成 Schema、参数校验与异常隔离、预留 `read_only`（D010）与 `subset()`，替换 S02 占位接入 `loop.py`；新增 23 个测试（共 79 个），五项检查全部通过｜S02、S03 尚未提交 git
 - 2026-12-24｜S02｜提交并推送 S00~S01 至 GitHub；完成最小 Agent Loop（`events.py`、`loop.py`、`examples/s02_loop.py`、D013），满足 D009 四条设计与 🔗 多 Agent 并发隔离预留（R03）；新增 17 个测试（共 56 个），五项检查全部通过｜S02 尚未提交 git；`examples/s02_loop.py` 离线模式已验，真模型模式可由用户按需手动运行

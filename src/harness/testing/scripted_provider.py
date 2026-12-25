@@ -44,9 +44,9 @@ class ScriptedProvider[RequestT, ResponseT]:
         await provider.complete("第二次请求")   # 抛出 TimeoutError
         await provider.complete("第三次请求")   # 抛出 ScriptExhaustedError
 
-    S01 起：`ScriptedProvider[ModelRequest, ModelResponse]` 拥有和 Provider 接口签名一致的
-    complete() 方法，因此可以直接当作 Provider 使用（结构化子类型，见 providers/base.py）。
-    这里保留泛型，是为了让 S00 的测试和其他需要"按剧本返回"的场景继续可用。
+    S01 起：参见 harness.testing.ScriptedModel，它在本类基础上实现了完整的 Provider 接口
+    （S04 起 Provider 还要求 stream() 方法）。这里保留泛型，是为了让 S00 的测试
+    和其他需要"按剧本返回"的场景继续可用。
     """
 
     def __init__(self, script: Sequence[ResponseT | BaseException]) -> None:
@@ -62,6 +62,13 @@ class ScriptedProvider[RequestT, ResponseT]:
         `async def` 定义的是协程函数。Java 类比：相当于一个返回 CompletableFuture 的方法，
         但有一点不同：调用 `provider.complete(x)` 时函数体**不会立即执行**，
         只有被 `await`（或者交给 asyncio.create_task）时才会真正运行。
+        """
+        return await self._next_step(request)
+
+    async def _next_step(self, request: RequestT) -> ResponseT:
+        """记录请求快照，取出剧本的下一步；如果这一步是异常就抛出。
+
+        拆成单独的方法，是为了让子类 ScriptedModel 的 complete() 和 stream() 复用同一套逻辑。
         """
         # 坑：必须深拷贝。调用方（后面的 Agent Loop）通常会继续往同一个消息列表里追加内容，
         #     如果只保存引用，测试断言时看到的是被改过之后的列表。

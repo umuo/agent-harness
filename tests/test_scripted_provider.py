@@ -1,7 +1,7 @@
 """
-ScriptedProvider（脚本化假模型）的测试。
+ScriptedProvider / ScriptedModel（脚本化假模型）的测试。
 
-所属阶段：S00 工程脚手架
+所属阶段：S00 工程脚手架（S04 增加 ScriptedModel）
 说明：
   - 异步测试函数用 `async def` 定义，并标注 `@pytest.mark.asyncio`。
     pytest-asyncio 插件会为每个测试创建一个事件循环（event loop）并在里面运行它。
@@ -16,10 +16,17 @@ from harness.messages import (
     FinishReason,
     ModelRequest,
     ModelResponse,
+    StreamCompleted,
+    StreamEvent,
+    StreamTextDelta,
+    StreamToolCallDelta,
+    ToolCall,
     UserMessage,
 )
 from harness.providers import Provider
-from harness.testing import ScriptedProvider, ScriptExhaustedError
+from harness.testing import ScriptedModel, ScriptedProvider, ScriptExhaustedError
+
+_REQUEST = ModelRequest(messages=(UserMessage(content="hi"),))
 
 
 def test_package_importable() -> None:
@@ -109,21 +116,68 @@ async def test_pitfall_caller_mutating_script_list_does_not_change_script() -> N
     assert await provider.complete("请求") == "原始响应"
 
 
-# ---------------------------------------------------------------- S01：接入 Provider 接口
+# ---------------------------------------------------------------- S01 / S04：接入 Provider 接口
 
 
 @pytest.mark.asyncio
-async def test_scripted_provider_can_be_used_as_provider() -> None:
-    """S01 起，ScriptedProvider 可以直接当 Provider 使用。
+async def test_scripted_model_can_be_used_as_provider() -> None:
+    """ScriptedModel 可以直接当 Provider 使用。
 
-    Provider 是 Protocol（结构化接口），ScriptedProvider 没有声明"实现"它，
-    但签名一致，所以下面这行赋值能通过 pyright 的类型检查。
+    Provider 是 Protocol（结构化接口），ScriptedModel 没有声明"实现"它，
+    但 complete() 和 stream() 的签名一致，所以下面这行赋值能通过 pyright 的类型检查。
+    S04 起 Provider 多了 stream()，只有 complete() 的泛型 ScriptedProvider 就不再满足接口了。
     """
     response = ModelResponse(
         message=AssistantMessage(content="你好"), finish_reason=FinishReason.STOP
     )
-    provider: Provider = ScriptedProvider[ModelRequest, ModelResponse]([response])
+    provider: Provider = ScriptedModel([response])
 
-    result = await provider.complete(ModelRequest(messages=(UserMessage(content="hi"),)))
+    result = await provider.complete(_REQUEST)
 
     assert result == response
+
+
+@pytest.mark.asyncio
+async def test_scripted_model_stream_synthesizes_events_from_response() -> None:
+    """剧本里是完整响应时，stream() 会自动拆成：文字 → 每个工具调用一个碎片 → StreamCompleted。"""
+    response = ModelResponse(
+        message=AssistantMessage(
+            content="我查一下",
+            tool_calls=(ToolCall(id="c1", name="search", arguments='{"q":"x"}'),),
+        ),
+        finish_reason=FinishReason.TOOL_CALLS,
+    )
+    model = ScriptedModel([response])
+
+    events: list[StreamEvent] = [e async for e in model.stream(_REQUEST)]
+
+    assert events == [
+        StreamTextDelta(text="我查一下"),
+        StreamToolCallDelta(index=0, id="c1", name="search", arguments='{"q":"x"}'),
+        StreamCompleted(response=response),
+    ]
+    model.assert_exhausted()
+
+
+@pytest.mark.asyncio
+async def test_scripted_model_stream_script_can_fail_midway() -> None:
+    """流式剧本里可以在事件中间插入异常，精确模拟"流到一半断开"。"""
+    model = ScriptedModel([(StreamTextDelta(text="前半句"), ConnectionError("断开"))])
+
+    received: list[StreamEvent] = []
+    with pytest.raises(ConnectionError, match="断开"):
+        async for event in model.stream(_REQUEST):
+            received.append(event)
+
+    assert received == [StreamTextDelta(text="前半句")]
+
+
+@pytest.mark.asyncio
+async def test_scripted_model_complete_accepts_stream_script() -> None:
+    """剧本里是流式事件元组时，complete() 返回其中 StreamCompleted 携带的完整响应。"""
+    response = ModelResponse(
+        message=AssistantMessage(content="完整"), finish_reason=FinishReason.STOP
+    )
+    model = ScriptedModel([(StreamTextDelta(text="完整"), StreamCompleted(response=response))])
+
+    assert await model.complete(_REQUEST) == response

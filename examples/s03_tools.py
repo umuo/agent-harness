@@ -23,12 +23,11 @@ from harness.loop import Agent, run_stream
 from harness.messages import (
     AssistantMessage,
     FinishReason,
-    ModelRequest,
     ModelResponse,
     ToolCall,
 )
 from harness.providers import OpenAICompatProvider, Provider
-from harness.testing import ScriptedProvider
+from harness.testing import ScriptedModel
 from harness.tools import ToolRegistry, function_tool
 
 
@@ -43,9 +42,9 @@ def divide(
     return dividend / divisor
 
 
-def _offline_provider() -> ScriptedProvider[ModelRequest, ModelResponse]:
+def _offline_provider() -> ScriptedModel:
     """剧本：故意让模型先犯 2 个错（名字写错 + 除数为 0），再改对。"""
-    return ScriptedProvider(
+    return ScriptedModel(
         [
             ModelResponse(
                 message=AssistantMessage(

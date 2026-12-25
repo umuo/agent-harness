@@ -44,6 +44,33 @@ class StopReason(StrEnum):
 
 
 @dataclass(frozen=True)
+class TextDelta:
+    """（S04）模型流式输出的一小段文字，终端可以边收边打印。
+
+    注意：增量事件只用于展示。这一轮的完整回复以随后的 AssistantReplied 为准；
+    如果流在中途断开，已经发出去的增量不会进入消息历史。
+    """
+
+    turn: int
+    text: str
+
+
+@dataclass(frozen=True)
+class ToolCallDelta:
+    """（S04）模型流式输出的一个工具调用碎片。
+
+    call_id 和 name 通常只在同一个 index 的第一个碎片里出现；
+    arguments_delta 是半截 JSON，只适合展示"正在生成参数"，不要尝试解析。
+    """
+
+    turn: int
+    index: int
+    call_id: str | None
+    name: str | None
+    arguments_delta: str
+
+
+@dataclass(frozen=True)
 class AssistantReplied:
     """模型完成了一轮回复。"""
 
@@ -84,5 +111,6 @@ class RunFinished:
 
 
 # 所有事件组成的联合类型，方便消费者用 match 语句做穷尽匹配。
-# TODO(S04)：加入流式增量事件（如 TextDelta、ToolCallDelta）。
-type Event = AssistantReplied | ToolCallStarted | ToolCallFinished | RunFinished
+type Event = (
+    TextDelta | ToolCallDelta | AssistantReplied | ToolCallStarted | ToolCallFinished | RunFinished
+)

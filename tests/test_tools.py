@@ -19,12 +19,11 @@ from harness.loop import Agent, run
 from harness.messages import (
     AssistantMessage,
     FinishReason,
-    ModelRequest,
     ModelResponse,
     ToolCall,
     ToolResult,
 )
-from harness.testing import ScriptedProvider
+from harness.testing import ScriptedModel
 from harness.tools import ToolRegistry, function_tool
 
 
@@ -418,7 +417,7 @@ def test_pitfall_mutating_external_registry_does_not_mutate_agent() -> None:
         return "2"
 
     registry = ToolRegistry([t1])
-    agent = Agent(name="a", provider=ScriptedProvider([]), tools=registry)
+    agent = Agent(name="a", provider=ScriptedModel([]), tools=registry)
     registry.register(t2)
 
     assert agent.tools.names == ("t1",)
@@ -436,7 +435,7 @@ async def test_pitfall_loop_recovers_across_all_tool_error_types_with_matching_i
         """计算 a 除以 b。"""
         return a / b
 
-    provider = ScriptedProvider[ModelRequest, ModelResponse](
+    provider = ScriptedModel(
         [
             # 第 1 轮：同时犯下 4 种典型错误
             ModelResponse(

@@ -1,21 +1,23 @@
 """
 Provider 接口和 Provider 层的异常类型。
 
-所属阶段：S01 统一消息模型 + 第一个 Provider
+所属阶段：S01 统一消息模型 + 第一个 Provider（S04 增加流式接口）
 解决的坑：
   - Loop 直接依赖某一家的适配器：测试时换不成假模型，接第二家时要改 Loop。
   - 厂商返回结构不完整时抛出 KeyError：看不出是哪个字段、哪个厂商出了问题。
+  - 流在中途断开时，把半截回复当成完整回复交给上层（S04）。
 设计要点：
-  - 接口只有一个方法 complete()：给一份请求，返回一份响应。流式接口留到 S04。
-  - 已经有两个实现（OpenAICompatProvider 和测试用的 ScriptedProvider），
+  - 接口有两个方法：complete() 等完整响应；stream() 边收边产出增量事件，最后产出 StreamCompleted。
+  - 已经有两个实现（OpenAICompatProvider 和测试用的 ScriptedModel），
     所以这里抽象出接口不算"提前抽象"。
 业界参考：
   - OpenAI Agents SDK：Model 接口（get_response / stream_response），各家模型各自实现。
 """
 
+from collections.abc import AsyncGenerator
 from typing import Protocol
 
-from harness.messages import ModelRequest, ModelResponse
+from harness.messages import ModelRequest, ModelResponse, StreamEvent
 
 
 class Provider(Protocol):
@@ -24,15 +26,23 @@ class Provider(Protocol):
     Protocol 相当于 Java 的 interface，但它是"结构化"的：
     一个类只要有同名、同签名的方法，就被视为实现了这个接口，**不需要写 implements**。
     这叫"结构化子类型"，类似 Go 的接口，pyright 会在静态检查时验证。
-
-    例如 ScriptedProvider[ModelRequest, ModelResponse] 从没声明过实现 Provider，
-    但它有签名一致的 complete() 方法，所以可以直接当 Provider 使用。
     """
 
     async def complete(self, request: ModelRequest) -> ModelResponse:
-        """发送一次请求，等待完整响应。
+        """发送一次请求，等待完整响应。"""
+        ...
 
-        TODO(S04)：流式输出阶段会增加一个返回增量事件的方法。
+    def stream(self, request: ModelRequest) -> AsyncGenerator[StreamEvent, None]:
+        """发送一次请求，边接收边产出增量事件；最后一个事件必须是 StreamCompleted。
+
+        坑 1：这里写的是 `def` 而不是 `async def`。
+              实现方用 `async def ... yield` 写成异步生成器，
+              调用它会**直接返回**一个异步生成器对象，
+              而不是返回一个需要 await 的协程。如果接口写成 `async def`，
+              pyright 会认为它返回"一个要 await 才能拿到迭代器的协程"，和实现对不上。
+        坑 2：返回类型写 AsyncGenerator 而不是 AsyncIterator。
+              只有 AsyncGenerator 带 aclose() 方法，调用方才能用 contextlib.aclosing()
+              保证提前退出时 HTTP 连接被及时关闭（见 loop.py）。
         """
         ...
 
@@ -57,3 +67,11 @@ class ProviderHTTPError(ProviderError):
 
 class ProviderResponseError(ProviderError):
     """模型 API 返回的内容无法解析：不是 JSON，或者缺少必需的字段。"""
+
+
+class ProviderStreamError(ProviderError):
+    """流式响应在中途断开：既没有收到结束标记，也没有收到结束原因。
+
+    为什么单独一类：这种情况下已经收到的内容是"半截"的，绝不能当成完整回复使用。
+    TODO(S05)：流式中途失败能否重试、重试后如何避免用户看到重复内容，在 S05 处理。
+    """

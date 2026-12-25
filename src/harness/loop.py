@@ -1,7 +1,7 @@
 """
 最小 Agent Loop：请求模型 → 有工具调用就执行 → 追加结果 → 再请求 → 直到停止。
 
-所属阶段：S02 最小 Agent Loop
+所属阶段：S02 最小 Agent Loop（S04 接入流式增量事件）
 解决的坑：
   - 死循环没有兜底：必须有 max_turns 上限；并且在达到上限前把最后一轮的工具调用执行完，
     守住不变量 I2（每个 ToolCall 必须有对应的 ToolResult），否则下次续聊会被 API 拒收（400）。
@@ -12,6 +12,9 @@
   - 模型返回空内容（content 为 None / 空串 / 纯空白且无工具调用）：不能崩溃，也不能把空的
     assistant 消息塞进历史（OpenAI / Anthropic 下轮请求可能因此报 400）。
   - 状态放在全局变量里：多个 Agent 同时运行时历史会串台（🔗 为多 Agent 预留 R03、不变量 I6）。
+  - （S04）流在中途断开：已经发给界面的增量文字不能写进消息历史，只有完整响应才进历史。
+  - （S04）调用方提前停止消费事件流（break）：嵌套的异步生成器不会自动关闭，
+    底层 HTTP 连接会一直挂着。每一层都要用 contextlib.aclosing() 保证逐层关闭。
 设计要点：
   - 按 DECISIONS D009 实现四条设计：配置（Agent）与状态（RunState）分离、返回明确停止原因、
     核心 run_stream() 产出事件流 + 便捷函数 run() 只取结果、call_model / execute_tool 拆为独立关口。
@@ -23,7 +26,8 @@
     提供 run() 与 run_streamed() 两种入口，并用 max_turns 控制最大模型调用次数。
 """
 
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncGenerator, Sequence
+from contextlib import aclosing
 from dataclasses import dataclass, field
 
 from harness.events import (
@@ -31,6 +35,8 @@ from harness.events import (
     Event,
     RunFinished,
     StopReason,
+    TextDelta,
+    ToolCallDelta,
     ToolCallFinished,
     ToolCallStarted,
 )
@@ -40,13 +46,17 @@ from harness.messages import (
     Message,
     ModelRequest,
     ModelResponse,
+    StreamCompleted,
+    StreamEvent,
+    StreamTextDelta,
+    StreamToolCallDelta,
     SystemMessage,
     ToolCall,
     ToolResult,
     Usage,
     UserMessage,
 )
-from harness.providers.base import Provider
+from harness.providers.base import Provider, ProviderStreamError
 from harness.tools import ToolRegistry
 
 
@@ -63,6 +73,9 @@ class Agent:
     tools: ToolRegistry = field(default_factory=ToolRegistry)
     max_turns: int = 20
     """单次 run 允许调用模型的最大次数。"""
+    stream: bool = True
+    """是否使用流式请求。开启时事件流里会多出 TextDelta / ToolCallDelta 增量事件；
+    关闭时走 provider.complete()，适合调试或不支持流式的服务。"""
 
     def __post_init__(self) -> None:
         if self.max_turns < 1:
@@ -107,21 +120,35 @@ class RunResult:
 # ---------------------------------------------------------------- 两个独立关口（D009）
 
 
-async def call_model(agent: Agent, messages: Sequence[Message]) -> ModelResponse:
-    """调用一次模型。
+async def call_model(
+    agent: Agent, messages: Sequence[Message]
+) -> AsyncGenerator[StreamEvent, None]:
+    """调用一次模型，产出增量事件，最后一个事件一定是 StreamCompleted。
 
     为什么单独拆成函数（D009）：把"发请求给模型"集中在一个关口，
     后续 S05 重试、S11 上下文裁剪、S12 自动压缩以及将来可能的中间件（D008）都在这里接入。
 
-    `async def` 定义异步函数（Java 类比：返回 CompletableFuture 的方法，但调用时不会立刻执行）；
-    `await` 挂起当前协程等待结果而不阻塞线程（Java 类比：非阻塞版的 future.get()）。
+    S04 起它从"返回一个响应的协程"变成了"产出一串事件的异步生成器"：
+    流式模式下转发 provider.stream() 的增量；非流式模式下只产出一个 StreamCompleted。
+    这样 run_stream() 只需要处理一种形状。
     """
     # TODO(S11)：上下文窗口管理将在这里基于完整历史生成"发给模型的裁剪视图"，不修改原历史（I3）。
     # TODO(S05)：API 错误分类与指数退避重试将包在这一层。
     request = ModelRequest(messages=tuple(messages), tools=agent.tools.specs)
-    # 并发：await 期间挂起等待模型返回，事件循环可调度其他协程（如并发跑的另一个 Agent）。
-    #       如果外部取消了任务，CancelledError 会从这里向上传播（S07 处理中断收尾）。
-    return await agent.provider.complete(request)
+    if not agent.stream:
+        # 并发：await 期间挂起等待模型返回，事件循环可调度其他协程（如并发跑的另一个 Agent）。
+        #       如果外部取消了任务，CancelledError 会从这里向上传播（S07 处理中断收尾）。
+        yield StreamCompleted(response=await agent.provider.complete(request))
+        return
+
+    # 坑：异步生成器不支持 `yield from`，只能写 async for 逐个转发。
+    #     更关键的是：如果本生成器被上层提前关闭，内层的 provider.stream() 生成器
+    #     **不会**自动跟着关闭，它持有的 HTTP 连接要等垃圾回收才释放。
+    #     aclosing() 保证退出这个代码块时一定调用内层的 aclose()。
+    #     Java 类比：try-with-resources，只不过资源是一个正在进行的数据流。
+    async with aclosing(agent.provider.stream(request)) as events:
+        async for event in events:
+            yield event
 
 
 async def execute_tool(agent: Agent, call: ToolCall) -> ToolResult:
@@ -164,7 +191,7 @@ async def run_stream(
     user_input: str | None = None,
     *,
     state: RunState | None = None,
-) -> AsyncIterator[Event]:
+) -> AsyncGenerator[Event, None]:
     """核心 Agent Loop：边执行边通过异步生成器向外产出事件流。
 
     异步生成器（`async def` 里写 `yield`）：每次 `yield` 交出一个事件并暂停，
@@ -175,6 +202,10 @@ async def run_stream(
       - 首次对话：传 `user_input="你好"`，不传 `state`，内部自动新建一份 RunState。
       - 多轮续聊：把上一轮的 `state` 传进来，并传新的 `user_input`，不会重复插入 system_prompt。
       - 从已有历史直接续跑（如 S22 恢复会话）：只传 `state`，`user_input` 留 None。
+
+    坑（S04）：如果调用方只想看前几个事件就 break，请用
+        `async with contextlib.aclosing(run_stream(...)) as events:` 包住再遍历，
+        否则正在进行的流式请求要等垃圾回收时才会被关闭。
     """
     run_state = state if state is not None else RunState()
 
@@ -204,8 +235,31 @@ async def run_stream(
             return
 
         # TODO(S08)：在这里检查死循环检测与 token/费用预算上限。
-        response = await call_model(agent, run_state.messages)
-        steps_in_run += 1
+        turn = steps_in_run + 1
+        response: ModelResponse | None = None
+        async with aclosing(call_model(agent, run_state.messages)) as model_events:
+            async for item in model_events:
+                match item:
+                    case StreamTextDelta(text=text):
+                        yield TextDelta(turn=turn, text=text)
+                    case StreamToolCallDelta():
+                        yield ToolCallDelta(
+                            turn=turn,
+                            index=item.index,
+                            call_id=item.id,
+                            name=item.name,
+                            arguments_delta=item.arguments,
+                        )
+                    case StreamCompleted(response=completed):
+                        response = completed
+        if response is None:
+            # 坑：Provider 的流正常结束了却没有产出 StreamCompleted，说明实现有 bug。
+            #     这时没有完整回复，绝不能拿增量片段拼一个凑合着用。
+            raise ProviderStreamError("模型流式响应结束，但没有产出 StreamCompleted。")
+
+        # 为什么到这里才更新状态：只有拿到完整响应才算"完成了一轮"。
+        #         流在中途断开时异常会在上面抛出，消息历史和计数都保持原样（I2、I3）。
+        steps_in_run = turn
         run_state.turn += 1
         run_state.usage = _accumulate_usage(run_state.usage, response.usage)
 
@@ -266,9 +320,10 @@ async def run(
 
     # `async for`：异步循环，每轮向异步生成器取下一个事件并挂起等待。
     # Java 类比：近似消费一个异步流（如 Reactor Flux）的每个元素。
-    async for event in run_stream(agent, user_input, state=run_state):
-        if isinstance(event, RunFinished):
-            finished = event
+    async with aclosing(run_stream(agent, user_input, state=run_state)) as events:
+        async for event in events:
+            if isinstance(event, RunFinished):
+                finished = event
 
     if finished is None:  # pragma: no cover - 正常路径 run_stream 必然产出 RunFinished
         raise RuntimeError("run_stream 未产出 RunFinished 事件")

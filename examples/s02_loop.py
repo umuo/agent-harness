@@ -3,7 +3,7 @@ S02 演示：最小 Agent Loop（支持离线假模型，也支持连接 .env �
 
 所属阶段：S02 最小 Agent Loop（S03 起已切换为 @function_tool + ToolRegistry）
 运行方式：
-  离线跑（不花钱，用 ScriptedProvider 演示多轮工具调用与事件流）：
+  离线跑（不花钱，用 ScriptedModel 演示多轮工具调用与事件流）：
     uv run python examples/s02_loop.py --offline
 
   真模型跑（读取 .env 里的 HARNESS_API_KEY 等配置）：
@@ -23,13 +23,12 @@ from harness.loop import Agent, run_stream
 from harness.messages import (
     AssistantMessage,
     FinishReason,
-    ModelRequest,
     ModelResponse,
     ToolCall,
     Usage,
 )
 from harness.providers import OpenAICompatProvider, Provider
-from harness.testing import ScriptedProvider
+from harness.testing import ScriptedModel
 from harness.tools import ToolRegistry, function_tool
 
 
@@ -48,8 +47,8 @@ def current_time() -> str:
     return datetime.now().strftime("%Y-%m-%d %H:%M")
 
 
-def _offline_provider() -> ScriptedProvider[ModelRequest, ModelResponse]:
-    return ScriptedProvider(
+def _offline_provider() -> ScriptedModel:
+    return ScriptedModel(
         [
             ModelResponse(
                 message=AssistantMessage(
@@ -97,7 +96,7 @@ async def _run_demo(provider: Provider) -> None:
 
 async def main() -> None:
     if "--offline" in sys.argv:
-        print("模式：离线假模型（ScriptedProvider）\n")
+        print("模式：离线假模型（ScriptedModel）\n")
         await _run_demo(_offline_provider())
         return
 

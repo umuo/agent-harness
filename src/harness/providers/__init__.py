@@ -11,6 +11,7 @@ from harness.providers.base import (
     ProviderError,
     ProviderHTTPError,
     ProviderResponseError,
+    ProviderStreamError,
 )
 from harness.providers.openai_compat import OpenAICompatProvider
 
@@ -20,4 +21,5 @@ __all__ = [
     "ProviderError",
     "ProviderHTTPError",
     "ProviderResponseError",
+    "ProviderStreamError",
 ]
