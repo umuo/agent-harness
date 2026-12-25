@@ -7,19 +7,31 @@ Provider（模型接入）层：把内部消息模型翻译成各家模型 API �
 """
 
 from harness.providers.base import (
+    ContextLengthError,
+    ErrorCategory,
     Provider,
+    ProviderConnectionError,
     ProviderError,
     ProviderHTTPError,
     ProviderResponseError,
     ProviderStreamError,
+    ProviderTimeoutError,
+    classify_http_error,
+    parse_retry_after,
 )
 from harness.providers.openai_compat import OpenAICompatProvider
 
 __all__ = [
+    "ContextLengthError",
+    "ErrorCategory",
     "OpenAICompatProvider",
     "Provider",
+    "ProviderConnectionError",
     "ProviderError",
     "ProviderHTTPError",
     "ProviderResponseError",
     "ProviderStreamError",
+    "ProviderTimeoutError",
+    "classify_http_error",
+    "parse_retry_after",
 ]

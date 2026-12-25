@@ -126,15 +126,16 @@ src/harness/
 │   └── scripted_model.py     # S04 ✅ 完整实现 Provider 接口的假模型（complete + stream）
 ├── messages.py           # S01 ✅ 消息模型、ToolSpec、ModelRequest / ModelResponse；S04 ✅ 流式增量类型
 ├── providers/
-│   ├── base.py           # S01 ✅ Provider 接口和异常；S04 ✅ 增加 stream()
+│   ├── base.py           # S01 ✅ Provider 接口和异常；S04 ✅ 增加 stream()；S05 ✅ 错误分类与 Retry-After 解析
 │   ├── sse.py            # S04 ✅ 手写 SSE 解析器（厂商中立）
 │   ├── streaming.py      # S04 ✅ 流式拼装器 ResponseAccumulator（厂商中立）
-│   └── openai_compat.py  # S01 ✅ OpenAI 兼容适配器；S04 ✅ 流式；S10 新增 anthropic.py
+│   └── openai_compat.py  # S01 ✅ OpenAI 兼容适配器；S04 ✅ 流式；S05 ✅ 网络异常翻译；S10 新增 anthropic.py
+├── retry.py              # S05 ✅ 指数退避 + 抖动重试器、可共享的限流冷静期（🔗 R02）
 ├── tools/
 │   ├── base.py           # S03 ✅ Tool 定义与 @function_tool（自动 Schema 生成）
 │   └── registry.py       # S03 ✅ ToolRegistry（注册、校验、安全分发）；S15~S17 新增内置工具
-├── events.py             # S02 ✅ 事件和停止原因；S04 ✅ TextDelta / ToolCallDelta
-├── loop.py               # S02 ✅ Agent、RunState、run_stream()、run()
+├── events.py             # S02 ✅ 事件和停止原因；S04 ✅ TextDelta / ToolCallDelta；S05 ✅ ERROR / ModelRetrying
+├── loop.py               # S02 ✅ Agent、RunState、run_stream()、run()；S05 ✅ 接入 Retryer 与 ERROR 停止原因
 └── context/              # S11~S14 上下文管理
 ```
 
@@ -183,6 +184,7 @@ stateDiagram-v2
 5. **是否执行工具，以 `tool_calls` 是否为空为准，不看 `finish_reason`**：部分兼容实现在有工具调用时也返回 `"stop"`（S01 发现的坑）。
 6. **只有完整响应才进历史**（S04）：流式增量事件只用于展示；拿到 `StreamCompleted` 才写入消息历史、累加轮数和用量。流中途断开时历史保持原样。
 7. **嵌套异步生成器逐层 `aclosing`**（S04）：`run_stream → call_model → provider.stream` 每一层都用 `contextlib.aclosing()` 包住下一层，调用方提前退出时 HTTP 连接能被及时关闭。
+8. **可恢复错误在关口重试，致命 Provider 错误转为 `StopReason.ERROR`**（S05）：`call_model()` 通过显式传入、可共享的 `Retryer` 处理退避重试与 429 冷静期，流式已输出增量后默认不重试以防重复；无法恢复的 `ProviderError` 转为 `StopReason.ERROR` 且保持历史不变，程序 bug 和 `CancelledError` 不被吞掉。
 
 ### 6.3 停止原因
 
@@ -192,7 +194,7 @@ stateDiagram-v2
 | `MAX_TURNS` | 达到最大轮数 | S02 ✅ |
 | `TRUNCATED` | 模型回复因输出长度上限被截断（`finish_reason=length`）且无工具调用 | S02 ✅ |
 | `EMPTY_RESPONSE` | 模型既未返回有效文字，也未发起工具调用 | S02 ✅ |
-| `ERROR` | 无法恢复的错误 | S05 |
+| `ERROR` | 无法恢复的错误 | S05 ✅ |
 | `CANCELLED` | 用户中断 | S07 |
 | `LOOP_DETECTED` | 检测到原地打转 | S08 |
 | `BUDGET_EXCEEDED` | 超出 token 或费用预算 | S08 |

@@ -25,9 +25,13 @@ from harness.messages import (
     UserMessage,
 )
 from harness.providers import (
+    ContextLengthError,
+    ErrorCategory,
     OpenAICompatProvider,
+    ProviderConnectionError,
     ProviderHTTPError,
     ProviderResponseError,
+    ProviderTimeoutError,
 )
 from harness.providers.openai_compat import (
     build_request_body,
@@ -422,3 +426,110 @@ async def test_pitfall_injected_client_not_closed_by_provider() -> None:
 
     assert not client.is_closed
     await client.aclose()
+
+
+# ---------------------------------------------------------------- S05：网络异常与 HTTP 分类
+
+
+@pytest.mark.asyncio
+async def test_pitfall_httpx_timeout_and_network_errors_translated_in_complete() -> None:
+    """坑（S05）：httpx 的超时和连接异常直接裸抛到上层，导致重试器和 Loop 被迫依赖 httpx。
+
+    正确做法：在 Provider 适配层统一转成 ProviderTimeoutError / ProviderConnectionError。
+    """
+
+    def timeout_handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("读取超时", request=request)
+
+    provider, client = _provider_with(timeout_handler)
+    async with client:
+        with pytest.raises(ProviderTimeoutError) as info:
+            await provider.complete(ModelRequest(messages=(UserMessage(content="hi"),)))
+    assert info.value.retryable is True
+    assert info.value.category is ErrorCategory.TIMEOUT
+
+    def conn_handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("无法连接", request=request)
+
+    provider2, client2 = _provider_with(conn_handler)
+    async with client2:
+        with pytest.raises(ProviderConnectionError) as info2:
+            await provider2.complete(ModelRequest(messages=(UserMessage(content="hi"),)))
+    assert info2.value.retryable is True
+    assert info2.value.category is ErrorCategory.CONNECTION
+
+
+@pytest.mark.asyncio
+async def test_pitfall_httpx_errors_translated_during_stream_open_and_read() -> None:
+    """坑（S05）：流式请求在建连时超时，或者在读流中途连接被重置，都要转成 Provider 异常。"""
+
+    def timeout_handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectTimeout("建连超时", request=request)
+
+    provider, client = _provider_with(timeout_handler)
+    async with client:
+        with pytest.raises(ProviderTimeoutError):
+            async for _ in provider.stream(ModelRequest(messages=(UserMessage(content="hi"),))):
+                pass
+
+    class _BreakingStream(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield b'data: {"choices":[{"index":0,"delta":{"content":"\xe4\xbd\xa0"}}]}\n\n'
+            raise httpx.RemoteProtocolError("peer closed connection")
+
+    def breaking_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200, headers={"content-type": "text/event-stream"}, stream=_BreakingStream()
+        )
+
+    provider2, client2 = _provider_with(breaking_handler)
+    async with client2:
+        with pytest.raises(ProviderConnectionError):
+            async for _ in provider2.stream(ModelRequest(messages=(UserMessage(content="hi"),))):
+                pass
+
+
+@pytest.mark.asyncio
+async def test_http_429_parses_retry_after_header_for_complete_and_stream() -> None:
+    """429 响应里的 Retry-After 头在非流式和流式路径下都会被解析并挂到异常上。"""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(429, headers={"Retry-After": "3"}, text="rate limited")
+
+    provider, client = _provider_with(handler)
+    async with client:
+        with pytest.raises(ProviderHTTPError) as info:
+            await provider.complete(ModelRequest(messages=(UserMessage(content="hi"),)))
+        assert info.value.status_code == 429
+        assert info.value.retryable is True
+        assert info.value.retry_after == 3.0
+
+        with pytest.raises(ProviderHTTPError) as stream_info:
+            async for _ in provider.stream(ModelRequest(messages=(UserMessage(content="hi"),))):
+                pass
+        assert stream_info.value.status_code == 429
+        assert stream_info.value.retry_after == 3.0
+
+
+@pytest.mark.asyncio
+async def test_http_400_context_length_exceeded_raises_context_length_error() -> None:
+    """400 上下文超长响应在适配器里被识别为 ContextLengthError（供 S11 兜底）。"""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            400,
+            json={
+                "error": {
+                    "code": "context_length_exceeded",
+                    "message": "This model's maximum context length is 128000 tokens.",
+                }
+            },
+        )
+
+    provider, client = _provider_with(handler)
+    async with client:
+        with pytest.raises(ContextLengthError) as info:
+            await provider.complete(ModelRequest(messages=(UserMessage(content="很长"),)))
+    assert info.value.status_code == 400
+    assert info.value.retryable is False
+    assert info.value.category is ErrorCategory.CONTEXT_LENGTH

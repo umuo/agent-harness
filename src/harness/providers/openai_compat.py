@@ -1,7 +1,7 @@
 """
 OpenAI 兼容的 Chat Completions 适配器（非流式 complete() + 流式 stream()）。
 
-所属阶段：S01 统一消息模型 + 第一个 Provider（S04 增加流式输出）
+所属阶段：S01 统一消息模型 + 第一个 Provider（S04 增加流式输出，S05 增加网络与 HTTP 错误分类）
 解决的坑：
   - 工具调用的 arguments 在协议里是 JSON **字符串**，不是 JSON 对象。
   - 只调用工具时，assistant 消息的 content 可能是 null（OpenAI）或空字符串 ""（DeepSeek 实测）。
@@ -51,7 +51,13 @@ from harness.messages import (
     Usage,
     UserMessage,
 )
-from harness.providers.base import ProviderHTTPError, ProviderResponseError, ProviderStreamError
+from harness.providers.base import (
+    ProviderConnectionError,
+    ProviderResponseError,
+    ProviderStreamError,
+    ProviderTimeoutError,
+    classify_http_error,
+)
 from harness.providers.sse import SSEEvent, SSEParser
 from harness.providers.streaming import ResponseAccumulator, events_from_response
 
@@ -349,15 +355,21 @@ class OpenAICompatProvider:
     async def complete(self, request: ModelRequest) -> ModelResponse:
         body = build_request_body(request, self.model)
         # 并发：await 期间当前协程挂起，等待网络响应；事件循环可以去运行其他协程。
-        #       如果此时任务被取消，CancelledError 会从这里抛出，这里不捕获，直接向上传播。
-        # TODO(S05)：连接错误、超时等网络异常目前直接以 httpx 异常的形式抛出，S05 统一分类并重试。
-        response = await self._client.post(
-            self._endpoint,
-            json=body,
-            headers={"Authorization": f"Bearer {self._api_key}"},
-        )
+        #       如果此时任务被取消，CancelledError（继承 BaseException）不会被下面的
+        #       except httpx.* 捕获，直接向上传播。
+        try:
+            response = await self._client.post(
+                self._endpoint,
+                json=body,
+                headers={"Authorization": f"Bearer {self._api_key}"},
+            )
+        except httpx.TimeoutException as error:
+            raise ProviderTimeoutError(f"请求模型 API 超时：{error}") from error
+        except (httpx.NetworkError, httpx.RemoteProtocolError, httpx.ProxyError) as error:
+            raise ProviderConnectionError(f"连接模型 API 失败：{error}") from error
+
         if response.is_error:
-            raise ProviderHTTPError(response.status_code, response.text)
+            raise classify_http_error(response.status_code, response.text, response.headers)
 
         try:
             data = response.json()
@@ -380,70 +392,75 @@ class OpenAICompatProvider:
         # 并发：`async with` 保证无论正常结束、抛异常，还是生成器被调用方提前 aclose()，
         #       都会关闭这条 HTTP 连接。
         #       但前提是调用方真的调用了 aclose()（见 loop.py 的 aclosing）。
-        async with self._client.stream(
-            "POST",
-            self._endpoint,
-            json=body,
-            headers={"Authorization": f"Bearer {self._api_key}"},
-        ) as response:
-            if response.is_error:
-                # 坑：流式响应的 body 还没读，直接访问 response.text 会抛 httpx.ResponseNotRead。
-                #     必须先 aread() 把错误详情读出来。
-                await response.aread()
-                raise ProviderHTTPError(response.status_code, response.text)
+        # 坑（S05）：网络超时或连接重置既可能发生在建连阶段，也可能发生在读流中途，
+        #           所以把整个 stream 生命周期包进 try，统一转成厂商/传输中立的 Provider 异常。
+        try:
+            async with self._client.stream(
+                "POST",
+                self._endpoint,
+                json=body,
+                headers={"Authorization": f"Bearer {self._api_key}"},
+            ) as response:
+                if response.is_error:
+                    # 坑：流式响应 body 还没读，直接访问 response.text 会抛 ResponseNotRead，
+                    #     必须先 aread() 把错误详情读出来。
+                    await response.aread()
+                    raise classify_http_error(response.status_code, response.text, response.headers)
 
-            if response.headers.get("content-type", "").startswith("application/json"):
-                # 坑：部分厂商或代理忽略 stream=true，直接返回完整 JSON。
-                #     降级为按非流式解析，再拆成流式事件，调用方无感知。
-                await response.aread()
-                try:
-                    data = response.json()
-                except ValueError as error:
-                    raise ProviderResponseError(
-                        f"响应不是合法 JSON：{response.text[:300]}"
-                    ) from error
-                for event in events_from_response(parse_openai_response(data)):
-                    yield event
-                return
-
-            accumulator = ResponseAccumulator()
-            parser = SSEParser()
-            # 坑：一个中文字符在 UTF-8 里占 3 个字节，网络块可能正好从中间切开。
-            #     每块单独 bytes.decode() 会抛 UnicodeDecodeError。增量解码器会把不完整的尾巴
-            #     存起来，等下一块到了再拼。SSE 标准规定必须是 UTF-8，所以不看响应头里的 charset。
-            decoder = codecs.getincrementaldecoder("utf-8")()
-            done = False
-
-            # TODO(S05)：读流过程中的网络异常（连接被重置等）目前直接抛出 httpx 异常。
-            async for raw in response.aiter_bytes():
-                for sse in parser.feed(decoder.decode(raw)):
-                    if sse.data == "[DONE]":
-                        done = True
-                        break
-                    for event in _apply_sse_event(accumulator, sse):
+                if response.headers.get("content-type", "").startswith("application/json"):
+                    # 坑：部分厂商或代理忽略 stream=true，直接返回完整 JSON。
+                    #     降级为按非流式解析，再拆成流式事件，调用方无感知。
+                    await response.aread()
+                    try:
+                        data = response.json()
+                    except ValueError as error:
+                        raise ProviderResponseError(
+                            f"响应不是合法 JSON：{response.text[:300]}"
+                        ) from error
+                    for event in events_from_response(parse_openai_response(data)):
                         yield event
-                if done:
-                    break
+                    return
 
-            if not done:
-                # 流结束了但没收到 [DONE]：处理缓冲区里剩下的数据。
-                for sse in parser.feed(decoder.decode(b"", final=True)) + parser.flush():
-                    if sse.data == "[DONE]":
-                        done = True
+                accumulator = ResponseAccumulator()
+                parser = SSEParser()
+                # 坑：中文字符在 UTF-8 里占 3 字节，网络块可能从中间切开，每块单独 decode 会报错。
+                #     增量解码器会暂存不完整的尾巴等下一块再拼；SSE 规范固定 UTF-8，不看 charset。
+                decoder = codecs.getincrementaldecoder("utf-8")()
+                done = False
+
+                async for raw in response.aiter_bytes():
+                    for sse in parser.feed(decoder.decode(raw)):
+                        if sse.data == "[DONE]":
+                            done = True
+                            break
+                        for event in _apply_sse_event(accumulator, sse):
+                            yield event
+                    if done:
                         break
-                    for event in _apply_sse_event(accumulator, sse):
-                        yield event
 
-            if not done and not accumulator.has_finish_reason:
-                # 坑：没有结束标记也没有结束原因，说明连接在中途断了。
-                #     已经收到的只是半截回复，绝不能当成完整响应交给上层。
-                raise ProviderStreamError(
-                    "流式响应在中途断开：没有收到 [DONE]，也没有收到 finish_reason。"
-                )
+                if not done:
+                    # 流结束了但没收到 [DONE]：处理缓冲区里剩下的数据。
+                    for sse in parser.feed(decoder.decode(b"", final=True)) + parser.flush():
+                        if sse.data == "[DONE]":
+                            done = True
+                            break
+                        for event in _apply_sse_event(accumulator, sse):
+                            yield event
 
-            # 取舍：收到了 finish_reason 但没收到 [DONE]（例如连接在最后的 usage 块之前断开），
-            #       回复内容已经完整，只是可能缺少 usage，按正常结束处理。
-            yield StreamCompleted(response=accumulator.build())
+                if not done and not accumulator.has_finish_reason:
+                    # 坑：没有结束标记也没有结束原因，说明连接在中途断了。
+                    #     已经收到的只是半截回复，绝不能当成完整响应交给上层。
+                    raise ProviderStreamError(
+                        "流式响应在中途断开：没有收到 [DONE]，也没有收到 finish_reason。"
+                    )
+
+                # 取舍：收到了 finish_reason 但没收到 [DONE]（例如连接在最后的 usage 块之前断开），
+                #       回复内容已经完整，只是可能缺少 usage，按正常结束处理。
+                yield StreamCompleted(response=accumulator.build())
+        except httpx.TimeoutException as error:
+            raise ProviderTimeoutError(f"流式请求超时：{error}") from error
+        except (httpx.NetworkError, httpx.RemoteProtocolError, httpx.ProxyError) as error:
+            raise ProviderConnectionError(f"流式连接中断：{error}") from error
 
     async def aclose(self) -> None:
         """关闭底层 HTTP 客户端（只关闭自己创建的）。"""

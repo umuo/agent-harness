@@ -1,7 +1,7 @@
 """
 最小 Agent Loop：请求模型 → 有工具调用就执行 → 追加结果 → 再请求 → 直到停止。
 
-所属阶段：S02 最小 Agent Loop（S04 接入流式增量事件）
+所属阶段：S02 最小 Agent Loop（S04 接入流式增量事件，S05 接入 API 错误分类与重试）
 解决的坑：
   - 死循环没有兜底：必须有 max_turns 上限；并且在达到上限前把最后一轮的工具调用执行完，
     守住不变量 I2（每个 ToolCall 必须有对应的 ToolResult），否则下次续聊会被 API 拒收（400）。
@@ -15,6 +15,8 @@
   - （S04）流在中途断开：已经发给界面的增量文字不能写进消息历史，只有完整响应才进历史。
   - （S04）调用方提前停止消费事件流（break）：嵌套的异步生成器不会自动关闭，
     底层 HTTP 连接会一直挂着。每一层都要用 contextlib.aclosing() 保证逐层关闭。
+  - （S05）可重试的临时故障（429/5xx/超时）直接让整轮失败；不可重试错误（401/400/上下文超长）
+    盲目重试浪费时间；流中途断开静默重试导致用户看到重复输出。
 设计要点：
   - 按 DECISIONS D009 实现四条设计：配置（Agent）与状态（RunState）分离、返回明确停止原因、
     核心 run_stream() 产出事件流 + 便捷函数 run() 只取结果、call_model / execute_tool 拆为独立关口。
@@ -33,6 +35,7 @@ from dataclasses import dataclass, field
 from harness.events import (
     AssistantReplied,
     Event,
+    ModelRetrying,
     RunFinished,
     StopReason,
     TextDelta,
@@ -56,7 +59,8 @@ from harness.messages import (
     Usage,
     UserMessage,
 )
-from harness.providers.base import Provider, ProviderStreamError
+from harness.providers.base import Provider, ProviderError, ProviderStreamError
+from harness.retry import Retryer, RetryNotice
 from harness.tools import ToolRegistry
 
 
@@ -76,6 +80,9 @@ class Agent:
     stream: bool = True
     """是否使用流式请求。开启时事件流里会多出 TextDelta / ToolCallDelta 增量事件；
     关闭时走 provider.complete()，适合调试或不支持流式的服务。"""
+    retryer: Retryer = field(default_factory=Retryer)
+    """（S05）模型调用重试器，封装退避策略与可共享的限流冷静期。
+    多个并发 Agent 传入同一个 Retryer 实例即可共享 429 冷静期与并发上限（🔗 R02）。"""
 
     def __post_init__(self) -> None:
         if self.max_turns < 1:
@@ -110,6 +117,10 @@ class RunResult:
     final_message: AssistantMessage | None
     turns: int
     """本次 run 实际调用模型的次数。"""
+    error: str | None = None
+    """停止原因为 ERROR 时的错误说明。"""
+    error_category: str | None = None
+    """停止原因为 ERROR 时的错误分类（如 auth / rate_limit / context_length）。"""
 
     @property
     def output_text(self) -> str | None:
@@ -122,31 +133,35 @@ class RunResult:
 
 async def call_model(
     agent: Agent, messages: Sequence[Message]
-) -> AsyncGenerator[StreamEvent, None]:
-    """调用一次模型，产出增量事件，最后一个事件一定是 StreamCompleted。
+) -> AsyncGenerator[StreamEvent | RetryNotice, None]:
+    """调用一次模型（含重试与共享限流），产出增量或重试通知，最后产出 StreamCompleted。
 
     为什么单独拆成函数（D009）：把"发请求给模型"集中在一个关口，
-    后续 S05 重试、S11 上下文裁剪、S12 自动压缩以及将来可能的中间件（D008）都在这里接入。
+    S05 重试、S11 上下文裁剪、S12 自动压缩以及将来可能的中间件（D008）都在这里接入。
 
-    S04 起它从"返回一个响应的协程"变成了"产出一串事件的异步生成器"：
-    流式模式下转发 provider.stream() 的增量；非流式模式下只产出一个 StreamCompleted。
-    这样 run_stream() 只需要处理一种形状。
+    S04 起它是一个异步生成器；S05 起把流式和非流式都包进同一条 retryer.run_stream() 路径，
+    这样两种模式共享同一套错误分类、指数退避、Retry-After 和多 Agent 共享限流逻辑。
     """
-    # TODO(S11)：上下文窗口管理将在这里基于完整历史生成"发给模型的裁剪视图"，不修改原历史（I3）。
-    # TODO(S05)：API 错误分类与指数退避重试将包在这一层。
+    # TODO(S11)：上下文窗口管理将在这里基于完整历史生成"发给模型的裁剪视图"，不修改原历史（I3），
+    #           并在捕获 ContextLengthError 时兜底触发裁剪后重试。
     request = ModelRequest(messages=tuple(messages), tools=agent.tools.specs)
-    if not agent.stream:
-        # 并发：await 期间挂起等待模型返回，事件循环可调度其他协程（如并发跑的另一个 Agent）。
-        #       如果外部取消了任务，CancelledError 会从这里向上传播（S07 处理中断收尾）。
-        yield StreamCompleted(response=await agent.provider.complete(request))
-        return
+
+    def _open_stream() -> AsyncGenerator[StreamEvent, None]:
+        if agent.stream:
+            return agent.provider.stream(request)
+
+        async def _complete_once() -> AsyncGenerator[StreamEvent, None]:
+            # 并发：await 期间挂起等待模型返回，事件循环可调度其他协程。
+            #       如果外部取消了任务，CancelledError 会从这里向上传播（S07 处理中断收尾）。
+            yield StreamCompleted(response=await agent.provider.complete(request))
+
+        return _complete_once()
 
     # 坑：异步生成器不支持 `yield from`，只能写 async for 逐个转发。
-    #     更关键的是：如果本生成器被上层提前关闭，内层的 provider.stream() 生成器
-    #     **不会**自动跟着关闭，它持有的 HTTP 连接要等垃圾回收才释放。
-    #     aclosing() 保证退出这个代码块时一定调用内层的 aclose()。
+    #     更关键的是：如果本生成器被上层提前关闭，内层的生成器**不会**自动跟着关闭，
+    #     它持有的 HTTP 连接要等垃圾回收才释放。aclosing() 保证退出代码块时一定调用 aclose()。
     #     Java 类比：try-with-resources，只不过资源是一个正在进行的数据流。
-    async with aclosing(agent.provider.stream(request)) as events:
+    async with aclosing(agent.retryer.run_stream(_open_stream)) as events:
         async for event in events:
             yield event
 
@@ -237,21 +252,47 @@ async def run_stream(
         # TODO(S08)：在这里检查死循环检测与 token/费用预算上限。
         turn = steps_in_run + 1
         response: ModelResponse | None = None
-        async with aclosing(call_model(agent, run_state.messages)) as model_events:
-            async for item in model_events:
-                match item:
-                    case StreamTextDelta(text=text):
-                        yield TextDelta(turn=turn, text=text)
-                    case StreamToolCallDelta():
-                        yield ToolCallDelta(
-                            turn=turn,
-                            index=item.index,
-                            call_id=item.id,
-                            name=item.name,
-                            arguments_delta=item.arguments,
-                        )
-                    case StreamCompleted(response=completed):
-                        response = completed
+        try:
+            async with aclosing(call_model(agent, run_state.messages)) as model_events:
+                async for item in model_events:
+                    match item:
+                        case RetryNotice():
+                            yield ModelRetrying(
+                                turn=turn,
+                                attempt=item.attempt,
+                                max_retries=item.max_retries,
+                                delay_seconds=item.delay_seconds,
+                                reason=str(item.error),
+                                error_category=item.error.category.value,
+                                reset_partial=item.reset_partial,
+                            )
+                        case StreamTextDelta(text=text):
+                            yield TextDelta(turn=turn, text=text)
+                        case StreamToolCallDelta():
+                            yield ToolCallDelta(
+                                turn=turn,
+                                index=item.index,
+                                call_id=item.id,
+                                name=item.name,
+                                arguments_delta=item.arguments,
+                            )
+                        case StreamCompleted(response=completed):
+                            response = completed
+        except ProviderError as error:
+            # 为什么只捕获 ProviderError 而不捕获 Exception：
+            #   - 已知的 Provider 致命错误（401、400、上下文超长、重试耗尽的 429/5xx/断流）
+            #     应优雅停止并返回 StopReason.ERROR，同时守住 I2/I3（历史、轮数、用量保持原样）。
+            #   - 程序自身 bug（TypeError 等）和取消信号（CancelledError）继续向上抛出，绝不掩盖。
+            yield RunFinished(
+                stop_reason=StopReason.ERROR,
+                turns=steps_in_run,
+                final_message=None,
+                usage=run_state.usage,
+                error=str(error),
+                error_category=error.category.value,
+            )
+            return
+
         if response is None:
             # 坑：Provider 的流正常结束了却没有产出 StreamCompleted，说明实现有 bug。
             #     这时没有完整回复，绝不能拿增量片段拼一个凑合着用。
@@ -333,4 +374,6 @@ async def run(
         state=run_state,
         final_message=finished.final_message,
         turns=finished.turns,
+        error=finished.error,
+        error_category=finished.error_category,
     )

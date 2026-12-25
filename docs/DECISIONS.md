@@ -191,3 +191,16 @@
   - 共享调色板显著减小体积（从约 900 KB 降到 200 KB 以内），适合随仓库版本管理。
 - **放弃的方案**：手工录屏或外部作图工具（不可复现、难以维护）；Manim（依赖 cairo/ffmpeg/LaTeX，环境过重）；自定义 HTML/JS 动画（在 GitHub 直接浏览 Markdown 时无法渲染）。
 - **重新考虑的条件**：后续需要绘制极复杂的 3D 或交互式演示，GIF 表达能力明显不足时。
+
+## D018：S05 API 错误分类、退避重试与共享限流设计
+
+- **日期**：2026-12-25　｜　**状态**：✅ Agent 推荐，用户未反对（S05）
+- **决定**：
+  1. 在 `providers/base.py` 建立 `ErrorCategory` 和传输中立的异常层次：`ProviderHTTPError`、`ContextLengthError`（继承 `ProviderHTTPError`，专门识别上下文超长供 S11 兜底）、`ProviderTimeoutError`、`ProviderConnectionError`、`ProviderResponseError`、`ProviderStreamError`。适配器层统一翻译 `httpx` 异常，不让上层依赖 `httpx`。
+  2. 退避算法采用 **Equal Jitter**（`[0.5 * cap, cap]`），解析并尊重 `retry-after-ms` / `Retry-After`（秒数与 HTTP-date）；超过 `max_retry_after_seconds` 直接放弃重试。
+  3. 流式重试按是否已产出增量区别对待：首块前失败透明重试；已经产出过增量后断流默认不重试（`retry_mid_stream=False`）以防重复输出；显式开启时先发 `ModelRetrying(reset_partial=True)` 通知 UI 作废旧半截再重试。
+  4. 限流冷静期与并发槽位抽成可显式共享的 `RateLimitState`（单调时钟 + 可选 `asyncio.Semaphore`，不用全局变量，守住 I6），由独立模块 `retry.py` 中的 `Retryer` 持有并在 `call_model()` 中显式调用（遵循 D008，满足 🔗 R02 多 Agent 共享限流预留）；等待退避前先释放并发槽位。
+  5. `run_stream()` 只把最终无法恢复的 `ProviderError` 转为 `StopReason.ERROR`（事件里只存字符串 `error` / `error_category`，守住数据层不依赖能力层的规则），程序自身 bug 和 `CancelledError` 继续向上抛出。
+- **理由**：分类明确且对 S10/S11 友好；默认保护终端体验不出现重复文字；多 Agent 共享冷静期与并发上限一步到位且不引入全局状态；事件流保持纯数据结构方便后续序列化。
+- **放弃的方案**：用装饰器 `RetryingProvider` 静默包住 Provider（UI 看不到重试进度和 `reset_partial` 信号）；流中途断开时一律静默重试（界面会出现重复内容）；捕获所有 `Exception` 转为 `StopReason.ERROR`（会掩盖代码 bug）。
+- **重新考虑的条件**：S11 实现上下文自动裁剪兜底时，将在 `call_model()` 捕获 `ContextLengthError` 并在裁剪后重试一次；若 S08 复盘决定引入中间件，重试逻辑可平滑迁入 `wrap_model_call`。

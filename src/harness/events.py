@@ -1,7 +1,7 @@
 """
 Agent Loop 的事件类型与停止原因（数据层）。
 
-所属阶段：S02 最小 Agent Loop
+所属阶段：S02 最小 Agent Loop（S04 增加流式增量事件，S05 增加 ERROR 停止原因与重试事件）
 解决的坑：
   - 只返回最后一段文字，调用方分不清 Agent 是"正常做完了"还是"轮数用完被迫停下"、
     "回答被截断"或"返回了空内容"。
@@ -38,9 +38,27 @@ class StopReason(StrEnum):
     """模型回复因达到输出长度上限被截断（finish_reason=length），且没有发起工具调用。"""
     EMPTY_RESPONSE = "empty_response"
     """模型既没有返回有效文字，也没有发起工具调用。"""
-    # TODO(S05)：新增 ERROR（遇到无法恢复的 Provider 错误）
+    ERROR = "error"
+    """遇到无法恢复的 Provider 错误（如鉴权失败、参数非法、上下文超长或重试耗尽）。"""
     # TODO(S07)：新增 CANCELLED（被用户或父任务中断）
     # TODO(S08)：新增 LOOP_DETECTED（死循环检测）和 BUDGET_EXCEEDED（超出预算）
+
+
+@dataclass(frozen=True)
+class ModelRetrying:
+    """（S05）模型调用遇到可重试错误，即将退避重试。
+
+    当 reset_partial=True 时，说明上一次流式调用已经向外发过增量文字或工具碎片；
+    UI 应清空或另起一段，避免与接下来的重试输出拼成重复内容。
+    """
+
+    turn: int
+    attempt: int
+    max_retries: int
+    delay_seconds: float
+    reason: str
+    error_category: str
+    reset_partial: bool = False
 
 
 @dataclass(frozen=True)
@@ -108,9 +126,19 @@ class RunFinished:
     """最终呈现给调用方的助手消息；轮数用完或空回复时为 None。"""
     usage: Usage
     """本次运行结束时 RunState 上的累计 token 用量。"""
+    error: str | None = None
+    """停止原因为 ERROR 时的错误说明。"""
+    error_category: str | None = None
+    """停止原因为 ERROR 时的错误分类（如 auth / rate_limit / context_length）。"""
 
 
 # 所有事件组成的联合类型，方便消费者用 match 语句做穷尽匹配。
 type Event = (
-    TextDelta | ToolCallDelta | AssistantReplied | ToolCallStarted | ToolCallFinished | RunFinished
+    ModelRetrying
+    | TextDelta
+    | ToolCallDelta
+    | AssistantReplied
+    | ToolCallStarted
+    | ToolCallFinished
+    | RunFinished
 )

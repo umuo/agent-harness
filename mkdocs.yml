@@ -74,4 +74,5 @@ nav:
       - S02 最小 Agent Loop: stages/S02-minimal-loop.md
       - S03 工具系统: stages/S03-tools.md
       - S04 流式输出: stages/S04-streaming.md
+      - S05 API 错误分类与重试: stages/S05-retry.md
       - 阶段文档模板: stages/_TEMPLATE.md
