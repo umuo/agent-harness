@@ -68,6 +68,7 @@ nav:
       - Q005 Agent Loop 怎么设计: qa/Q005-agent-loop-design.md
       - Q006 LangChain 为什么用 Middleware: qa/Q006-why-langchain-middleware.md
       - Q007 干活时用户又发消息怎么办: qa/Q007-mid-run-user-input.md
+      - Q008 事件驱动架构有哪些可借鉴: qa/Q008-event-driven-architecture.md
   - 阶段笔记:
       - S00 工程脚手架: stages/S00-scaffold.md
       - S01 消息模型与 Provider: stages/S01-messages-provider.md

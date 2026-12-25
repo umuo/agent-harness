@@ -75,6 +75,7 @@
 
 > 每次会话结束追加一条，最新的放最上面。格式：`日期｜阶段｜做了什么｜遗留问题`
 
+- 2026-12-25｜—｜新增问答 Q008（拆解 MiniMax Bunny 事件驱动全局架构）；按用户确认将 5 项核心设计沉淀进 ROADMAP（S12/S13/S24）、BACKLOG（R02/R04/R06 及新增 R12）与 D019，保持原阶段顺序不变；五项检查通过，已自动提交推送｜等待用户确认开始 S06
 - 2026-12-25｜S05｜完成 API 错误分类与重试（`providers/base.py` 错误分类与 `Retry-After` 解析、`ContextLengthError`、`openai_compat.py` 网络异常翻译、`retry.py` 指数退避+Equal Jitter+可共享 `RateLimitState` 满足 🔗 R02 预留、Loop 接入 `ModelRetrying` 与 `StopReason.ERROR`、D018、`examples/s05_retry.py`）；新增 38 个测试（共 155 个），五项检查全部通过，已自动提交推送｜等待用户确认开始 S06
 - 2026-12-25｜—｜按 request body（`messages` JSON）视角重绘 Q007 插话动画并补充请求体对比示例；用户确认 R11（运行中插话）先留在需求池不并入 S07；五项检查通过，已自动提交推送｜等待用户确认开始 S05
 - 2026-12-25｜—｜为 Q007 制作两张原理动画 GIF（`docs/assets/q007/steering.gif`、`strategies.gif`）并嵌入文档；新增可复现脚本 `tools/animations/` 及技术决策 D017，在 `docs` 依赖组加入 `pillow`；五项检查全部通过，已自动提交推送｜待用户确认是否把 R11 并进 S07，及何时开始 S05

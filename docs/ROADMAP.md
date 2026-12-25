@@ -204,19 +204,21 @@ flowchart LR
 - **目标**：上下文用量达到阈值时，让模型把历史总结成摘要，用摘要替换旧历史。
 - **要踩的坑**：
   - 摘要 prompt 怎么写，才能保住**任务目标、已修改的文件、关键决定、待办事项**？
-  - 压缩请求本身也可能超长或失败。
+  - 压缩请求本身也可能超长或失败：需要**不调模型的应急硬裁剪**作为最后兜底（衔接 S05 `ContextLengthError`），防止死循环（参考 [Q008](qa/Q008-event-driven-architecture.md)）。
+  - 压缩时机与缓存冲突：优先采用**后台软压缩 + 下一轮开头一次性换段**，避免每轮小修小改破坏 Prompt Cache；完整原文永久留存（I3），必要时允许模型翻查原文（R12）。
   - 压缩后模型"失忆"，重复做已经做过的事。
-- **业界参考**：Claude Code 的 `/compact` 与自动压缩、Codex CLI 的 compact、OpenHands 的 LLMSummarizingCondenser。
+- **业界参考**：Claude Code 的 `/compact` 与自动压缩、Codex CLI 的 compact、OpenHands 的 LLMSummarizingCondenser、MiniMax Bunny 的软/硬/应急三级压缩（见 [Q008](qa/Q008-event-driven-architecture.md)）。
 - **验收**：用 ScriptedProvider 模拟超阈值，验证触发时机和压缩后的消息结构。
 
 ### S13 Prompt Caching ★★
 
 - **目标**：让请求的前缀尽量稳定，提高缓存命中率，从而省钱、降延迟。
 - **要踩的坑**：
-  - system prompt 里放了当前时间之类每次都变的内容，导致缓存全部失效。
+  - system prompt 里放了当前时间、任务进度、工作账本等每次都变的内容，导致缓存全部失效。
+  - **前缀冻结 + 状态差量追加末尾**：段内冻结 system prompt 和工具定义，把会变化的运行时状态做成差量追加到本轮输入末尾（参考 [Q008](qa/Q008-event-driven-architecture.md)）。
   - 工具列表的顺序不稳定。
   - Anthropic 需要显式设置 `cache_control` 断点；OpenAI 是自动缓存。两种机制要分别处理。
-- **业界参考**：Anthropic prompt caching 文档、Claude Code 的缓存断点布局。
+- **业界参考**：Anthropic prompt caching 文档、Claude Code 的缓存断点布局、MiniMax Bunny 的四段式前缀冻结布局（见 [Q008](qa/Q008-event-driven-architecture.md)）。
 - **验收**：测试保证相同输入生成的请求前缀逐字节一致；用 examples 实测缓存命中率。
 
 ### S14 项目记忆与指令文件 ★
@@ -347,8 +349,8 @@ flowchart LR
 - **要踩的坑**：
   - hook 脚本的退出码语义（放行、阻止、报错）。
   - hook 超时或崩溃不能拖垮主流程。
-- **业界参考**：Claude Code 的 hooks、OpenHands 的事件流。
-- **🔗 为多 Agent 预留（R05）**：每个事件都带上 `agent_id`，将来直接用作子 Agent 的进度上报通道。
+- **业界参考**：Claude Code 的 hooks、OpenHands 的事件流、MiniMax Bunny "通用内核 + 中立扩展点挂载协调能力"（见 [Q008](qa/Q008-event-driven-architecture.md)）。
+- **🔗 为多 Agent 预留（R05）**：每个事件都带上 `agent_id`，将来直接用作子 Agent 的进度上报通道；扩展钩子保持业务中立，让 Phase 7 的协调者能力可以外挂而不污染 Loop 内核。
 - **验收**：用 hook 拦截某个工具调用的测试。**完成 M6 demo**。
 
 ---
