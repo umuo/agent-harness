@@ -23,10 +23,11 @@ dev = [
     "ruff>=0.8",
     "pyright>=1.1.390",
 ]
-# 文档站点工具链，见 DECISIONS D007。
+# 文档站点与文档动画工具链，见 DECISIONS D007、D017。
 docs = [
     "mkdocs>=1.6,<2",
     "mkdocs-material>=9.5",
+    "pillow>=13.0.0",
 ]
 
 [tool.uv]

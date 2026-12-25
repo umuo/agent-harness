@@ -44,6 +44,8 @@ LangGraph 部署平台把"用户在 Agent 没跑完时又发消息"这种情况�
 | **打断**（interrupt） | 立刻取消 | 带着新消息从当前状态重新开始 | 响应最快 | 进行中那一步的成本浪费；处理不好会留下悬空的工具调用 |
 | **回滚**（rollback） | 立刻取消，并撤销这次运行的全部进度 | 从运行开始前的状态重新开始 | 不会留下半截状态 | 已经做的工作全部丢掉 |
 
+![同一时刻发来的消息：五种策略分别什么时候处理](../assets/q007/strategies.gif)
+
 ### 各家产品怎么做
 
 | 产品 | 做法 |
@@ -59,6 +61,10 @@ LangGraph 部署平台把"用户在 Agent 没跑完时又发消息"这种情况�
 ---
 
 ## 插话的流程
+
+![插话（steering）：消息在轮次边界注入对话历史](../assets/q007/steering.gif)
+
+把动画里的关键节点摊平成静态时序图：
 
 ```mermaid
 sequenceDiagram
@@ -153,3 +159,7 @@ while True:
 | 打断（Ctrl+C、取消进行中的模型调用和工具、修补悬空的工具调用） | 已在路线 **S07** |
 | 插话（收件箱 + 轮次边界注入 + 结束前检查） | 路线中**还没有**，已记入需求池 **R11**，建议并进 S07 一起做 |
 | 子 Agent 完成后把结果送回主 Agent | 需求池 **R04**，和插话是**同一个机制**：都是在轮次边界把外部消息注入对话 |
+
+---
+
+> 动画复现说明：本页的两张 GIF 由脚本 `tools/animations/q007_strategies.py` 和 `tools/animations/q007_steering.py` 生成（见 [DECISIONS D017](../DECISIONS.md#d017-pillow-gif)）。修改文案或节奏后，在仓库根目录运行 `uv run python tools/animations/q007_strategies.py` 与 `uv run python tools/animations/q007_steering.py` 即可重新生成。
