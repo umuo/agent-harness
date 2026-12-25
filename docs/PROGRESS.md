@@ -75,6 +75,7 @@
 
 > 每次会话结束追加一条，最新的放最上面。格式：`日期｜阶段｜做了什么｜遗留问题`
 
+- 2026-12-25｜—｜按 request body（`messages` JSON）视角重绘 Q007 插话动画并补充请求体对比示例；用户确认 R11（运行中插话）先留在需求池不并入 S07；五项检查通过，已自动提交推送｜等待用户确认开始 S05
 - 2026-12-25｜—｜为 Q007 制作两张原理动画 GIF（`docs/assets/q007/steering.gif`、`strategies.gif`）并嵌入文档；新增可复现脚本 `tools/animations/` 及技术决策 D017，在 `docs` 依赖组加入 `pillow`；五项检查全部通过，已自动提交推送｜待用户确认是否把 R11 并进 S07，及何时开始 S05
 - 2026-12-25｜—｜新增问答 Q007（Agent 干活时用户又发消息怎么处理：拒绝 / 排队 / 插话 / 打断 / 回滚）；需求池新增 R11 运行中插话｜待用户确认是否把 R11 并进 S07
 - 2026-12-25｜S04｜完成流式输出（`providers/sse.py`、`providers/streaming.py`、`openai_compat.stream()`、`testing/scripted_model.py`、Loop 增量事件、D016），达成里程碑 M1（`examples/s04_chat.py`）；用 DeepSeek 实测流式并录成回放测试；新增 38 个测试（共 117 个），五项检查全部通过，已自动提交推送｜—

@@ -46,6 +46,51 @@ LangGraph 部署平台把"用户在 Agent 没跑完时又发消息"这种情况�
 
 ![同一时刻发来的消息：五种策略分别什么时候处理](../assets/q007/strategies.gif)
 
+### 用 request body 里的 `messages` 一眼对比五种策略
+
+假设现在正在执行第 2 个工具 `c2`（`run_tests`），用户突然发来 `"改用 Python 3.12"`。**接下来发出的下一次 `POST /v1/chat/completions` 请求体**里，`messages` 分别长这样：
+
+- **拒绝（reject）**：直接给前端报错（409），新消息丢弃，`messages` 不变。
+- **排队（enqueue）**：本次 Request #2 的 `messages` 里**没有**新消息；一直等到模型给出最终 `assistant` 回复、整轮任务结束，下一轮新请求的 `messages` 末尾才追加 `{"role": "user", "content": "改用 Python 3.12"}`。
+- **插话（steer）**：等 `c2` 跑完把它的 `tool` 写进数组，Request #2 的 `messages` 立刻带上新消息：
+
+```json
+{
+  "messages": [
+    {"role": "user", "content": "帮我修测试"},
+    {"role": "assistant", "tool_calls": [{"id": "c1", "name": "read_file"}, {"id": "c2", "name": "run_tests"}]},
+    {"role": "tool", "tool_call_id": "c1", "content": "源码…"},
+    {"role": "tool", "tool_call_id": "c2", "content": "3 failed"},
+    {"role": "user", "content": "【中途补充】改用 Python 3.12"}
+  ]
+}
+```
+
+- **打断（interrupt）**：立刻取消正在跑的 `c2`，但不能直接删掉 `c2`（否则缺配对会 400！），所以先补一条假的 `tool` 占位，再紧跟用户新消息发 Request #2：
+
+```json
+{
+  "messages": [
+    {"role": "user", "content": "帮我修测试"},
+    {"role": "assistant", "tool_calls": [{"id": "c1", "name": "read_file"}, {"id": "c2", "name": "run_tests"}]},
+    {"role": "tool", "tool_call_id": "c1", "content": "源码…"},
+    {"role": "tool", "tool_call_id": "c2", "content": "[用户已中断，未执行完]"},
+    {"role": "user", "content": "改用 Python 3.12"}
+  ]
+}
+```
+
+- **回滚（rollback）**：把这一轮发出的 `assistant` 和所有 `tool` 全删掉，退回起点带着新要求重发：
+
+```json
+{
+  "messages": [
+    {"role": "user", "content": "帮我修测试"},
+    {"role": "user", "content": "改用 Python 3.12"}
+  ]
+}
+```
+
 ### 各家产品怎么做
 
 | 产品 | 做法 |
@@ -60,9 +105,59 @@ LangGraph 部署平台把"用户在 Agent 没跑完时又发消息"这种情况�
 
 ---
 
-## 插话的流程
+## 插话的流程（以 `messages` 请求体为例）
 
-![插话（steering）：消息在轮次边界注入对话历史](../assets/q007/steering.gif)
+![插话（steering）：request body 里的 messages 怎么一步步变化](../assets/q007/steering.gif)
+
+直接看 `POST /v1/chat/completions` 的请求体变化，三步就能看透：
+
+**1. 发出 Request #1（已发出，中途锁死改不了）**
+
+```json
+{
+  "messages": [
+    {"role": "user", "content": "帮我修测试"}
+  ]
+}
+```
+
+模型还在推理这个请求时，用户发来 `"改用 Python 3.12"`。因为 Request #1 已经在路上了，框架只能先把这句话放进本地收件箱（`asyncio.Queue`）。
+
+**2. 收到 Response #1 后，为什么不能立刻把新消息塞进去？（❌ 400 反面教材）**
+
+模型返回了两条工具调用 `c1`（`read_file`）和 `c2`（`run_tests`）。如果框架急着把用户消息插在 `assistant` 后面，发出去的 Request #2 会长这样：
+
+```json
+{
+  "messages": [
+    {"role": "user", "content": "帮我修测试"},
+    {"role": "assistant", "tool_calls": [{"id": "c1", "name": "read_file"}, {"id": "c2", "name": "run_tests"}]},
+    {"role": "user", "content": "改用 Python 3.12"},
+    {"role": "tool", "tool_call_id": "c1", "content": "源码…"},
+    {"role": "tool", "tool_call_id": "c2", "content": "3 failed"}
+  ]
+}
+```
+
+API 会直接返回 **400 Bad Request**：协议硬性规定，带 `tool_calls` 的 `assistant` 后面**必须紧跟**对应 `tool_call_id` 的 `tool` 消息，中间不允许插任何 `user` 消息。
+
+**3. 正确的 Request #2（在轮次边界注入 → ✅ 200）**
+
+等 `c1`、`c2` 两个工具都跑完，两条 `role: "tool"` 都紧跟写进 `messages` 了——这里就是**轮次边界**。把收件箱里的消息追加到数组末尾再发 Request #2：
+
+```json
+{
+  "messages": [
+    {"role": "user", "content": "帮我修测试"},
+    {"role": "assistant", "tool_calls": [{"id": "c1", "name": "read_file"}, {"id": "c2", "name": "run_tests"}]},
+    {"role": "tool", "tool_call_id": "c1", "content": "源码…"},
+    {"role": "tool", "tool_call_id": "c2", "content": "3 failed"},
+    {"role": "user", "content": "【中途补充】改用 Python 3.12"}
+  ]
+}
+```
+
+模型收到 Request #2 时，既拿到了之前已经查好的文件源码和测试结果（一点没浪费），又看到了你的新要求，直接按 Python 3.12 继续修。
 
 把动画里的关键节点摊平成静态时序图：
 
@@ -157,7 +252,7 @@ while True:
 | 能力 | 放在哪个阶段 |
 |---|---|
 | 打断（Ctrl+C、取消进行中的模型调用和工具、修补悬空的工具调用） | 已在路线 **S07** |
-| 插话（收件箱 + 轮次边界注入 + 结束前检查） | 路线中**还没有**，已记入需求池 **R11**，建议并进 S07 一起做 |
+| 插话（收件箱 + 轮次边界注入 + 结束前检查） | 暂留在需求池 **R11**（已确认先不做代码、只留文档，避免 S07 过复杂，以后需要再拆） |
 | 子 Agent 完成后把结果送回主 Agent | 需求池 **R04**，和插话是**同一个机制**：都是在轮次边界把外部消息注入对话 |
 
 ---
